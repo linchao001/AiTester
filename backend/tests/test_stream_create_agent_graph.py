@@ -14,9 +14,8 @@ from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, Huma
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 
 from aitester.context.usage import ACTUAL, ESTIMATED, ContextUsage
-from aitester.orchestration import stream_create_agent_graph
-from aitester.orchestration.agent_graph import make_create_agent_builder
-from aitester.orchestration.run_control import RunControl
+from aitester.agents.kb_assistant import make_create_agent_builder, stream_create_agent_graph
+from aitester.kernel import RunControl
 from streaming_fakes import chunks_from, local_tools
 
 

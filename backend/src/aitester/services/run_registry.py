@@ -9,7 +9,7 @@ from __future__ import annotations
 import threading
 import uuid
 
-from aitester.orchestration.run_control import RunControl
+from aitester.kernel import RunControl
 
 
 def new_run_id() -> str:

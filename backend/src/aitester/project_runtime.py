@@ -40,7 +40,7 @@ def session_history_root(project_dir: str | Path) -> Path:
 
 
 def design_root(project_dir: str | Path) -> Path:
-    """用例设计产物根；与 CaseDesignEnv.design 对齐（不做 resolve，保持相对构造）。"""
+    """用例设计产物根：``{project.dir}/.AiTester/design``（不做 resolve，保持相对构造）。"""
     return Path(project_dir) / PROJECT_RUNTIME_DIRNAME / "design"
 
 

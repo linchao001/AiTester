@@ -21,7 +21,7 @@ ALL_LAYERS = [
     "interaction",
     "services",
     "context",
-    "orchestration",
+    "agents",
     "adapters",
     "memory",
     "storage",

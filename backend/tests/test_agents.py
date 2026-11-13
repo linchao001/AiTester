@@ -9,21 +9,6 @@ from aitester.agents import (
     find_agent,
 )
 from aitester.agents.catalog import PROMPTS_DIR, _load_prompt
-from aitester.case_design.instructions import (
-    attribute_instruction,
-    case_attribute_instruction,
-    case_gate_fix_instruction,
-    case_gen_instruction,
-    case_opt_instruction,
-    gate_fix_instruction,
-    gen_instruction,
-    opt_instruction,
-    plan_instruction,
-)
-
-
-def first_line(text: str) -> str:
-    return text.splitlines()[0]
 
 
 def test_catalog_has_exactly_one_readable_id_agent() -> None:
@@ -32,10 +17,9 @@ def test_catalog_has_exactly_one_readable_id_agent() -> None:
     assert spec.icon == "📋"
     assert spec.name == "用例设计智能体"
     assert spec.desc == (
-        "拆解业务链路、用户故事、测试点三层测试设计，产出增量测试大纲并人工审核后回写知识库；"
-        "再按子链路分批编写第四层用例正文，用例只落项目空间、经末门人工确认后交付，不写知识库。"
+        "面向测试设计的通用助手：拆解业务链路、用户故事与测试点，输出增量测试大纲；"
+        "需要时再按子链路分批编写用例正文，落成文件交人审核。"
     )
-    assert spec.graph_builder == "case_design_loop"
     assert isinstance(spec.default_tool_ids, tuple)
 
 
@@ -44,48 +28,15 @@ def test_prompt_is_loaded_verbatim_from_md_file() -> None:
     assert spec is not None
     text = (PROMPTS_DIR / "case_design.md").read_text(encoding="utf-8").strip()
     assert spec.prompt == text                       # md 文件是唯一真相，目录条目逐字等于它
-    assert "## 职责" in text and "## 委派" in text
-    for marker in ("业务链路", "用户故事", "测试点"):
-        assert marker in text                        # 三层概念必须在（T10 重写的目的）
-    for marker in ("用例编写环", "covers", "design/cases/", "case-delivery.md"):
-        assert marker in text                        # 第四片：第四层口径必须落到提示词里
-    assert "只做设计部分并明示边界" not in text        # 旧边界句必须删除，否则主智能体会拒绝用例侧任务
+    # 主提示词只做自我介绍：能力范围点名就够，流程与纪律由各子图规程承载
+    for marker in ("测试设计", "业务链路", "用户故事", "测试点", "用例正文", "子图规程"):
+        assert marker in text
+    assert len(text.splitlines()) <= 4               # 越短越好：主提示词不分节、不写步骤
+    assert "## " not in text
     assert "同步用例平台" not in text                 # 2026-10-05 裁定：描述与提示词都不再提平台对接
-    # 提示词不许再自相矛盾地只承认一道人类门（评审 I-2：`:10` 与 `:38` 曾经打脸）
-    assert "人审门是唯一的人类裁决点" not in text
-    assert "人类裁决点只有两道门" in text
-
-
-def test_orchestration_instruction_heads_all_marked() -> None:
-    # 九个编排角色的指令头必须全部以「【编排·」开头——`:21/:22` 的文件纪律只在命中该标记时绑定
-    heads = [first_line(fn(*a, **kw)) for fn, a, kw in [
-        (plan_instruction, (), {}),
-        (gen_instruction, ("point", "ch-0001"),
-         dict(draft_path="design/drafts/point-ch-0001.json", ref_hint="读业务信息")),
-        (opt_instruction, ("point", "ch-0001", 1),
-         dict(draft_path="design/drafts/point-ch-0001.json",
-              opinions_path="design/opinions/point-ch-0001.json",
-              fix_path="design/fixes/point-ch-0001.json", source_cn="评审")),
-        (attribute_instruction, ("point", "ch-0001"),
-         dict(opinions_path="design/opinions/point-ch-0001.json",
-              out_path="design/attributions/point-ch-0001.json")),
-        (gate_fix_instruction, (), dict(issues_path="design/issues.json", round_no=1)),
-        (case_gen_instruction, (),
-         dict(chain="ch-0001", batch="ch-0001-b1",
-              manifest_path="design/manifests/case-ch-0001-b1.json",
-              points=["pt-0001"], batch_no=1, batch_total=1)),
-        (case_opt_instruction, ("ch-0001", "ch-0001-b1", 1),
-         dict(cases_path="design/cases/ch-0001-b1.json",
-              opinions_path="design/case-opinions/ch-0001-b1.json",
-              fix_path="design/case-fixes/ch-0001-b1.json")),
-        (case_attribute_instruction, ("ch-0001-b1",),
-         dict(opinions_path="design/case-opinions/ch-0001-b1.json",
-              out_path="design/case-attributions/ch-0001-b1.json")),
-        (case_gate_fix_instruction, (), dict(issues_path="design/case-issues.json", round_no=1)),
-    ]]
-    assert len(heads) == 9
-    for head in heads:
-        assert head.startswith("【编排·"), head
+    # 编排状态机已下线：提示词不得再出现编排指令、账本、门禁这些已删机制的影子
+    for retired in ("【编排·", "ledger.json", "两道门"):
+        assert retired not in text
 
 
 def test_default_agent_state_is_derived_from_catalog() -> None:
@@ -98,23 +49,11 @@ def test_default_agent_state_is_derived_from_catalog() -> None:
                 "edit",
                 "grep_search",
                 "glob_search",
+                "read_html",
+                "ocr",
                 "web_search",
                 "knowledge_search",
-                "task",
             ],
-        },
-        "general-purpose": {
-            "default_uid": "",
-            "tool_ids": ["read", "grep_search", "glob_search", "web_search"],
-        },
-        "case_review": {
-            "default_uid": "",
-            "tool_ids": ["read", "grep_search", "glob_search", "web_search",
-                         "knowledge_search"],
-        },
-        "case_review_blind": {
-            "default_uid": "",
-            "tool_ids": ["read"],
         },
     }
 

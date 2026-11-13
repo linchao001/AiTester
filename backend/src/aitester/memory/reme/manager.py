@@ -14,8 +14,8 @@ from concurrent.futures import Future
 from pathlib import Path
 from typing import Any, Callable
 
-from aitester.case_design.constants import NODE_BUCKETS
 from aitester.memory.reme.config import KbConfig, build_reme_config
+from aitester.memory.reme.node_schema import NODE_BUCKETS
 from aitester.memory.reme.paths import resolve_kb_root
 from aitester.project_runtime import project_runtime_root
 

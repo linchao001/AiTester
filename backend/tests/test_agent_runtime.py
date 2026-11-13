@@ -13,7 +13,7 @@ from aitester.adapters.llm.metered import MeteredProvider
 from aitester.adapters.tools import build_default_registry
 from aitester.adapters.tools.file_tools import FileObservationStore
 from aitester.config import Settings
-from aitester.case_design.graph import build_case_design_graph
+from aitester.agents.case_design import build_agent_graph
 from aitester.services.agent_runtime import AgentInstance, AgentRuntime
 from aitester.services.capability_config import CapabilityConfigService
 from aitester.services.model_config import ConfigNotFoundError, ModelConfigService
@@ -68,7 +68,7 @@ def test_prompt_and_builder_come_from_spec(tmp_path: Path) -> None:
     assert isinstance(instance, AgentInstance)
     assert instance.agent_id == "case_design"
     assert instance.system_prompt == spec.prompt
-    assert instance.build_graph is build_case_design_graph   # spec.graph_builder="case_design_loop"
+    assert instance.orchestration.build is build_agent_graph    # 编排随智能体走：用例设计的图由它的包认领
 
 
 def test_agent_default_model_wins_over_global(tmp_path: Path) -> None:
@@ -148,7 +148,6 @@ def test_registry_uses_given_cwd_and_shared_observations(
         kb: Any = None,
         agent_id: str = "console",
         project_id: str = "default",
-        task: Any = None,
         usage: Any = None,                       # C5 新形参：替身的形状要跟住真实签名，否则透传一断链就没人说
     ) -> Any:
         captured.update(
@@ -190,7 +189,6 @@ def test_registry_uses_project_cwd_when_given(
         kb: Any = None,
         agent_id: str = "console",
         project_id: str = "default",
-        task: Any = None,
         usage: Any = None,                       # C5 新形参：替身的形状要跟住真实签名，否则透传一断链就没人说
     ) -> Any:
         captured.update(

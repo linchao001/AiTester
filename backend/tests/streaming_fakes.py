@@ -14,7 +14,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk
 
 from aitester.adapters.tools import build_default_registry
 from aitester.adapters.tools.file_tools import FileObservationStore
-from aitester.orchestration.run_control import RunControl
+from aitester.kernel import RunControl
 
 CHUNK_CHARS = 4
 

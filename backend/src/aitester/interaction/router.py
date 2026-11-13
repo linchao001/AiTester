@@ -15,6 +15,7 @@ from aitester.adapters.tools.kb_tools import filter_frontmatter_keys, guard_know
 from aitester.interaction.schemas import (
     AgentDefaultUpdate,
     AgentToolsUpdate,
+    AnswerRequest,
     ApproveRequest,
     CapabilityResponse,
     DefaultUpdate,
@@ -46,7 +47,7 @@ from aitester.interaction.schemas import (
     StreamStopResponse,
     ToolEnabledUpdate,
 )
-from aitester.orchestration.auth_rules import PermModeError
+from aitester.authorization import PermModeError
 from aitester.services import ChatService
 from aitester.services.capability_config import (
     CapabilityConfigError,
@@ -154,8 +155,7 @@ def _stream_response(runs: RunRegistry, run_id: str, session_id: str,
                         frame = _draft_frame(event["draft"])
                         if frame is not None:
                             yield frame
-                    elif kind == "step" and event.get("subagent") is None:
-                        # 子步骤帧（带来源标注）落 else 原样透传：_step_payload 会把标注吃掉
+                    elif kind == "step":
                         yield _frame(kind, _step_payload(event))
                     elif kind == "wait":
                         # 折叠已严格取键（Task 4）：这里只把续跑与停止要用的 run_id 附上
@@ -246,6 +246,17 @@ def chat_approve(req: ApproveRequest, request: Request) -> None:
     service: ChatService = request.app.state.chat_service
     try:
         service.approve(req.run_id, req.call_id, req.decision, req.remember)
+    except (PendingGoneError, CallDecidedError) as exc:
+        code = 404 if isinstance(exc, PendingGoneError) else 409
+        raise HTTPException(status_code=code, detail=exc.detail) from exc
+
+
+@router.post("/chat/answer", status_code=204)
+def chat_answer(req: AnswerRequest, request: Request) -> None:
+    """登记一张问答卡的作答：与批准同一套守门（404 条目已不在，409 已答过），续跑另发。"""
+    service: ChatService = request.app.state.chat_service
+    try:
+        service.answer(req.run_id, req.call_id, req.answers)
     except (PendingGoneError, CallDecidedError) as exc:
         code = 404 if isinstance(exc, PendingGoneError) else 409
         raise HTTPException(status_code=code, detail=exc.detail) from exc

@@ -9,24 +9,35 @@ from dataclasses import dataclass
 from logging import getLogger
 from typing import Any
 
-from aitester.agents import SUBAGENT_CATALOG, find_agent, find_subagent, is_platform_agent
+from aitester.agents import find_agent, is_platform_agent
 from aitester.adapters.llm import LlmProvider
 from aitester.adapters.llm.metered import MeteredProvider
 from aitester.adapters.tools import build_default_registry
 from aitester.adapters.tools.base import AiTooler
 from aitester.adapters.tools.file_tools import FileObservationStore
-from aitester.adapters.tools.subagent_tools import TaskTool, build_task_tool
-from aitester.case_design.env import CaseDesignEnv
+from aitester.agents.case_design import CASE_DESIGN_ORCHESTRATION
+from aitester.agents.kb_assistant import KB_ASSISTANT_ORCHESTRATION
 from aitester.context.usage import ContextUsage
-from aitester.orchestration.auth_rules import face_can_suspend
-from aitester.orchestration.graph_registry import GraphBuilder, get_graph_builder
-from aitester.orchestration.agent_graph import make_create_agent_builder
-from aitester.orchestration.subagent import ChildRuntime, drive_child
+from aitester.kernel import Orchestration
 from aitester.services.capability_config import CapabilityConfigService
 from aitester.services.model_config import ConfigNotFoundError, ModelConfigService
 from aitester.services.session_store import is_session_id
 
 logger = getLogger(__name__)
+
+# 智能体 → 它的编排层。编排随智能体走：每个智能体必须自带一个，这里只做认领。
+_ORCHESTRATIONS: dict[str, Orchestration] = {
+    "case_design": CASE_DESIGN_ORCHESTRATION,
+    "kb_assistant": KB_ASSISTANT_ORCHESTRATION,
+}
+
+
+def orchestration_for(agent_id: str) -> Orchestration:
+    """取该智能体的编排层；未绑定即装配缺口，响亮失败（不退回任何默认图）。"""
+    orchestration = _ORCHESTRATIONS.get(agent_id)
+    if orchestration is None:
+        raise ValueError(f"智能体「{agent_id}」未绑定编排")
+    return orchestration
 
 
 @dataclass(frozen=True)
@@ -35,12 +46,10 @@ class AgentInstance:
     system_prompt: str
     provider: LlmProvider
     tools: list[AiTooler]
-    build_graph: GraphBuilder
-    case_env: CaseDesignEnv | None = None     # 专属 loop 的落点与 KB；None=直通（A10）
+    # 本智能体的编排层（拓扑 + 事件流）：实例只持引用，不在这里分叉
+    orchestration: Orchestration
     # 本回合的上下文累加件：provider 侧的计量与工具侧的闸门共用它（CM-6）
     usage: ContextUsage | None = None
-    # 事件折流走哪条实现："react"=自定义 stream_graph，"create_agent"=langchain 图折流
-    stream_kind: str = "react"
 
 
 class AgentRuntime:
@@ -57,11 +66,6 @@ class AgentRuntime:
         self._model_config = model_config
         self._observations = observations if observations is not None else FileObservationStore()
         self._kb = kb
-
-    def _metered(self, provider: LlmProvider, usage: ContextUsage) -> LlmProvider:
-        """包一层计量。注入替身（provider_override）也照包，否则离线端到端永远量不到。
-        窗口不从参数进——它已经在 usage 上（一回合一个窗口，R-C2 不许第二个副本）。"""
-        return MeteredProvider(provider, usage)
 
     def _metered_pair(self, provider: LlmProvider,
                       uid: str) -> tuple[LlmProvider, ContextUsage]:
@@ -114,86 +118,18 @@ class AgentRuntime:
                 kb=self._kb,
                 agent_id=agent_id,
                 project_id=pid,
-                task=self._task_tool(session_id, cwd, provider_override, usage, pid),
                 usage=usage,
             )
             tools = registry.get_many(state["tool_ids"])
-
-        # 专属 loop 的激活判据（A10）：图名是唯一判据；替身无开关（_NoopKbManager）视作
-        # 未启用——缺省 False 而非注册表闸门那侧的 True，直通是存量服务测试零改动的前提
-        case_env = None
-        if (spec.graph_builder == "case_design_loop" and self._kb is not None
-                and bool(getattr(self._kb, "is_enabled", False))):
-            case_env = CaseDesignEnv(project_dir=cwd, kb=self._kb, project_id=pid)
 
         return AgentInstance(
             agent_id=spec.id,
             system_prompt=spec.prompt,
             provider=provider,
             tools=tools,
-            build_graph=get_graph_builder(spec.graph_builder),
-            case_env=case_env,
+            orchestration=orchestration_for(spec.id),
             usage=usage,
         )
-
-    def _task_tool(self, session_id: str, cwd: str,
-                   provider_override: LlmProvider | None,
-                   usage: ContextUsage,
-                   project_id: str = "") -> TaskTool:
-        """task 工具实例：roster 来自子智能体目录，build_child 现装现弃子实例。
-
-        子面与父面同源不同表：工具来自子自己的能力勾选（设置可调），cwd 认同父项目
-        落点（子写界外仍走父审批通道——子 gate 读同一份 configurable）；子注册表
-        不传 task=（R7：深度 1 是装配锁）；kb 注入父装配同一份（T7：评审子
-        knowledge_search 要查证业务信息；未启用时注册表自动不注册，面按既有口径收敛）。
-
-        parallel 表由同一份能力勾选推导（R14）：只读面 → 可并行扇出；用户一旦给子
-        勾上写 / 命令 / 知识库写，该子自动退回「一轮一个」的串行通路——这不是新加的
-        闸门，是「会挂起的子没法并行续跑」这条机制事实，且在设置页看得见、改得动。
-
-        `usage` 是父回合那本账：子面不另起一账（CM-6），子的 provider 与工具都写回
-        同一本——一回合（含它派出去的所有子）在终帧只有一份读数。
-        """
-        faces = {spec.id: self._capability.agent_state(spec.id)["tool_ids"]
-                 for spec in SUBAGENT_CATALOG}
-        roster = {spec.id: {"name": spec.name, "desc": spec.desc, "tools": faces[spec.id]}
-                  for spec in SUBAGENT_CATALOG}
-        parallel = {spec.id: not face_can_suspend(faces[spec.id])
-                    for spec in SUBAGENT_CATALOG}
-
-        def build_child(sub_agent_id: str) -> ChildRuntime:
-            spec = find_subagent(sub_agent_id)
-            if spec is None:
-                raise ValueError(f"未知子智能体「{sub_agent_id}」")
-            raw: LlmProvider = (
-                provider_override
-                if provider_override is not None
-                else self._model_config.build_provider(
-                    self._capability.effective_uid(spec.id))
-            )
-            provider: LlmProvider = self._metered(raw, usage)   # 共用父账本（CM-6）
-            tools: list[AiTooler] = []
-            tool_ids = self._capability.agent_state(spec.id)["tool_ids"]
-            if tool_ids:
-                registry = build_default_registry(
-                    cwd=cwd,
-                    session_id=f"{spec.id}:{session_id}",
-                    observed=self._observations,
-                    kb=self._kb,          # T7：评审子 knowledge_search 与父同一份 KB（原为 kb=None）
-                    agent_id=spec.id,
-                    project_id=project_id,
-                    usage=usage,          # 子面工具同一条闸同一本账
-                )
-                tools = registry.get_many(tool_ids)
-            return ChildRuntime(
-                agent_id=spec.id,
-                system_prompt=spec.prompt,
-                provider=provider,
-                tools=tools,
-                build_graph=get_graph_builder(spec.graph_builder),
-            )
-
-        return build_task_tool(roster, build_child, drive_child, parallel, usage=usage)
 
     def _build_platform_agent(
         self,
@@ -209,7 +145,7 @@ class AgentRuntime:
 
         工具面天然按「清单 ∩ 实际可注册集合」收敛（spec 裁定②）：kb 关闭/未注入时
         knowledge_search / prepare_kb_write 不在注册表，get_many 得空面。
-        必须绑定项目：cwd=项目根，Reme 池键=``{dir}/.AiTester``（与 case_design 同实例）。
+        必须绑定项目：cwd=项目根，Reme 池键=``{dir}/.AiTester``。
         会话仍走进程内短窗记忆（不落 session_history）；knowledge junction 由装配期
         best-effort 预热首启实例挂载（冷 workspace 修复，失败不阻断装配）。
         """
@@ -255,9 +191,7 @@ class AgentRuntime:
             system_prompt=spec.prompt,
             provider=provider,
             tools=tools,
-            # 知识库助手改用 langchain create_agent（会话原料含 SystemMessage 整体入图，
-            # 不单独传 system_prompt）；事件折流走 stream_create_agent_graph。
-            build_graph=make_create_agent_builder(),
+            # 知识库助手把自己的 create_agent 编排层带进来（含计量折流），组合根不分支。
+            orchestration=orchestration_for(spec.id),
             usage=usage,
-            stream_kind="create_agent",
         )

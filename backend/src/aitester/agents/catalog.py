@@ -24,8 +24,8 @@ AGENT_CATALOG: tuple[AgentSpec, ...] = (
         id="case_design",
         icon="📋",
         name="用例设计智能体",
-        desc="拆解业务链路、用户故事、测试点三层测试设计，产出增量测试大纲并人工审核后回写知识库；"
-             "再按子链路分批编写第四层用例正文，用例只落项目空间、经末门人工确认后交付，不写知识库。",
+        desc="面向测试设计的通用助手：拆解业务链路、用户故事与测试点，输出增量测试大纲；"
+             "需要时再按子链路分批编写用例正文，落成文件交人审核。",
         prompt=_load_prompt("case_design"),
         default_tool_ids=(
             "read",
@@ -33,55 +33,17 @@ AGENT_CATALOG: tuple[AgentSpec, ...] = (
             "edit",
             "grep_search",
             "glob_search",
+            "read_html",
+            "ocr",
             "web_search",
             "knowledge_search",
-            "task",
         ),
-        graph_builder="case_design_loop",
     ),
 )
 
-GENERAL_PURPOSE_SPEC = AgentSpec(
-    id="general-purpose",
-    icon="🕵️",
-    name="通用子智能体",
-    desc="Investigator for delegated tasks: explores files, searches code "
-         "and the web, then reports back one concise summary. It can only use the "
-         "tools listed in its tool face below.",
-    prompt=_load_prompt("general-purpose"),
-    default_tool_ids=("read", "grep_search", "glob_search", "web_search"),
-)
-
-CASE_REVIEW_SPEC = AgentSpec(
-    id="case_review",
-    icon="🧐",
-    name="用例评审子智能体",
-    desc="Independent reviewer for the case-design loop: judges attribution, seams and "
-         "coverage-matrix cells against the evidence given in the brief, and returns "
-         "exactly one fenced JSON block of structured opinions.",
-    prompt=_load_prompt("case_review"),
-    default_tool_ids=("read", "grep_search", "glob_search", "web_search", "knowledge_search"),
-)
-
-CASE_REVIEW_BLIND_SPEC = AgentSpec(
-    id="case_review_blind",
-    icon="🧭",
-    name="盲枚举子智能体",
-    desc="Independent enumerator for the case-design loop: lists business objects, roles "
-         "and stages only from the explicit source list in the brief, and returns "
-         "exactly one fenced JSON block.",
-    prompt=_load_prompt("case_review_blind"),
-    default_tool_ids=("read",),
-)
-
-# 子智能体目录：只可被 task 工具派发——不进 AGENT_CATALOG（聊天页下拉/项目挂载不可见），
-# 只随能力视图的 subagents 子表出现在设置页；状态仍进 DEFAULT_AGENT_STATE（模型与勾选要可配）。
-SUBAGENT_CATALOG: tuple[AgentSpec, ...] = (GENERAL_PURPOSE_SPEC, CASE_REVIEW_SPEC,
-                                           CASE_REVIEW_BLIND_SPEC)
-
 DEFAULT_AGENT_STATE: dict[str, dict[str, Any]] = {
     spec.id: {"default_uid": "", "tool_ids": list(spec.default_tool_ids)}
-    for spec in (*AGENT_CATALOG, *SUBAGENT_CATALOG)
+    for spec in AGENT_CATALOG
 }
 
 LEGACY_AGENT_IDS: dict[str, str] = {"a1": "case_design"}
@@ -117,13 +79,6 @@ def is_platform_agent(agent_id: str) -> bool:
 
 def find_agent(agent_id: str) -> AgentSpec | None:
     for spec in (*AGENT_CATALOG, *PLATFORM_AGENT_CATALOG):
-        if spec.id == agent_id:
-            return spec
-    return None
-
-
-def find_subagent(agent_id: str) -> AgentSpec | None:
-    for spec in SUBAGENT_CATALOG:
         if spec.id == agent_id:
             return spec
     return None

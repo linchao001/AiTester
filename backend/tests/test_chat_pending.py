@@ -10,8 +10,7 @@ from langchain_core.messages import AIMessage
 from test_chat_stream import _runtime, project  # noqa: F401  复用服务层夹具，本片不重写一遍装配
 from streaming_fakes import ChunkedStreamMixin
 
-from aitester.orchestration.checkpoint import get_checkpointer
-from aitester.orchestration.run_control import RunControl
+from aitester.kernel import RunControl, get_checkpointer
 from aitester.services import ChatService
 from aitester.services.pending import (
     CALL_DECIDED_DETAIL,
@@ -79,7 +78,7 @@ class _Prepared:                 # 本测试不吃 PreparedRun 的真实字段�
 
 def _item(call_id: str) -> dict:
     return {"call_id": call_id, "tool": "write", "action": "写入项目目录外的文件",
-            "target": "../out.md", "command": "", "cwd": "", "subagent": None}
+            "target": "../out.md", "command": "", "cwd": ""}
 
 
 def _entry(run_id: str, call_ids: tuple[str, ...], session_id: str = "sess_1",
@@ -322,7 +321,7 @@ def test_free_mode_never_holds(tmp_path, project) -> None:
 
 
 def test_invalid_perm_mode_detail_verbatim(tmp_path, project) -> None:
-    from aitester.orchestration.auth_rules import PERM_MODE_DETAIL, PermModeError
+    from aitester.authorization import PERM_MODE_DETAIL, PermModeError
     svc_proj, pid, root = project
     svc = _svc(tmp_path, svc_proj, _Scripted([AIMessage(content="直答")]))
     with pytest.raises(PermModeError) as exc:

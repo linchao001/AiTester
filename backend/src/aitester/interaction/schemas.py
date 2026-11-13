@@ -90,29 +90,56 @@ class ApproveRequest(BaseModel):
     remember: bool = False
 
 
+class AnswerRequest(BaseModel):
+    """问答卡的作答：定位与 ApproveRequest 同键，值是逐题作答（键 = 问题 id）。"""
+
+    run_id: str
+    call_id: str
+    answers: dict[str, str]
+
+    @model_validator(mode="after")
+    def _require_answers(self) -> "AnswerRequest":
+        """空作答与错形状同罪（与 gate.answers_from 同一口径）：不把空串放进去写正文。"""
+        if not self.answers:
+            raise ValueError("answers must not be empty")
+        return self
+
+
 class ResumeRequest(BaseModel):
     # 与 StreamStopRequest 同键：续跑、停止、批准三者都以 run_id 定位同一条待批
     run_id: str
 
 
-class SubagentRef(BaseModel):
-    """wait 载荷里的子智能体来源标注（R3）：父层为 None，子层给卡片出处的快照。"""
+class AskQuestion(BaseModel):
+    """问答卡里的一道题：`id` 是作答键，`default` 是用户跳过时直接写进正文的表述。"""
 
-    call_id: str
-    name: str
-    title: str = ""
+    id: str
+    question: str
+    default: str = ""
 
 
 class PendingCallInfo(BaseModel):
-    """一张授权卡：与后端 wait 事件七键逐字对齐（六键 + subagent 来源标注，R3/R11）。"""
+    """一张待批卡：默认是授权卡，与后端 wait 事件六键逐字对齐（R11）。
+
+    `kind="ask"` 时是整组问答卡：六键不适用，改由 `title` + `questions` 承载。
+    两张卡共用一条 wait 通道与一条续跑路径，前端按 `kind` 分派渲染。
+    """
 
     call_id: str
-    tool: str
-    action: str
-    target: str
-    command: str
-    cwd: str
-    subagent: SubagentRef | None
+    kind: str = "auth"
+    title: str = ""
+    questions: list[AskQuestion] = Field(default_factory=list)
+    tool: str = ""
+    action: str = ""
+    target: str = ""
+    command: str = ""
+    cwd: str = ""
+
+    @model_validator(mode="after")
+    def _require_per_kind(self) -> "PendingCallInfo":
+        if self.kind == "ask" and not self.questions:
+            raise ValueError("ask card requires at least one question")
+        return self
 
 
 class PendingDecidedCall(PendingCallInfo):
@@ -219,7 +246,6 @@ class AgentInfo(BaseModel):
 class CapabilityResponse(BaseModel):
     tools: list[ToolInfo]
     agents: list[AgentInfo]
-    subagents: list[AgentInfo] = []
 
 
 class AgentDefaultUpdate(BaseModel):

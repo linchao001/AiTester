@@ -7,6 +7,7 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from aitester.adapters.llm import MockProvider
+from aitester.agents.case_design import react_orchestration
 from aitester.context.usage import ContextUsage
 from aitester.memory import InMemoryMemoryStore
 from aitester.services.chat import ChatService, PreparedRun
@@ -50,7 +51,7 @@ def _prepared(
         message=message,
         provider=MockProvider(),
         system_prompt="sys",
-        build=build,  # type: ignore[arg-type]
+        orchestration=react_orchestration(build),
         tools=[],
         memory=mem,
         messages=[SystemMessage(content="sys"), HumanMessage(content=message)],

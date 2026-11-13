@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
-from aitester.orchestration import build_agent_graph, run_agent
-from aitester.orchestration.run_control import RUN_CONTROL_KEY, RunControl
+from aitester.agents.case_design import build_agent_graph
+from aitester.kernel import RUN_CONTROL_KEY, RunControl
 from streaming_fakes import ChunkedStreamMixin, local_tools
 
 

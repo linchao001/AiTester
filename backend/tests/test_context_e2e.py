@@ -1,11 +1,11 @@
 """一次回合的三处读数必须同源：终帧、落盘行、以及被闸管住的那条工具产物。
 
-挂具照 test_chat_stream / test_case_design_graph 的既有形态复用，不另起一套：
+挂具照 test_chat_stream 的既有形态复用，不另起一套：
 真 AgentRuntime + 真注册表 + 真图 + 真文件工具，只有 provider 是替身。
 
 四条钉各管一段：
 1. 闸与尺同回合 —— done 帧读数 = 磁盘行读数，且 truncated 那一条真是 read 砍出来的；
-2. 两张图共用一把尺 —— 主会话图与 case_design 图轮次接在同一本累加件上（CM-5 的证）；
+2. 同一张图连跑两轮共用一把尺 —— 前后两轮的轮次接在同一本累加件上（CM-5 的证）；
 3. SSE 那一跳的正向钉 —— 帧载荷里的 data["context"] 非空且与磁盘行等值（白名单不是摆设）；
 4. 断开（GeneratorExit）那一跳 —— 没有 done 帧，读数只能活在截断行里。
 """
@@ -22,11 +22,11 @@ from test_chat_stream import _Scripted, _runtime, _service, project  # noqa: F40
 from test_chat_stream_api import _app, _pid  # noqa: F401  复用 SSE 传输层挂具
 
 from aitester.adapters.llm.metered import MeteredProvider
-from aitester.case_design.graph import build_case_design_graph
 from aitester.context import meter
 from aitester.context.budget import CAP_ENV
 from aitester.context.usage import ContextUsage
-from aitester.orchestration import build_agent_graph, stream_graph
+from aitester.agents.case_design import build_agent_graph
+from aitester.kernel import stream_graph
 from aitester.services import ChatService
 from aitester.services.session_locator import SessionLocator
 from aitester.services.session_store import SessionStore, open_session_store
@@ -66,8 +66,8 @@ def test_gate_and_meter_work_in_one_turn(tmp_path, project, monkeypatch):
     assert store.messages(prepared.session_id)[-1].context == ctx   # 三处同源
 
 
-def test_case_design_graph_and_main_loop_share_the_ruler(tmp_path):
-    """把缝挪回任一图里，这条就红（CM-5 的证）。"""
+def test_two_graph_runs_share_the_ruler(tmp_path):
+    """把缝挪回图外（不传 usage）任一轮，这条就红（CM-5 的证）。"""
     root = tmp_path / "work"
     root.mkdir()
     (root / "a.txt").write_text("hello", encoding="utf-8")
@@ -84,10 +84,10 @@ def test_case_design_graph_and_main_loop_share_the_ruler(tmp_path):
                                  local_tools(root), [HumanMessage(content="读文件")]))
 
     run(build_agent_graph)
-    after_react = usage.rounds
-    assert after_react == 2                        # 工具轮 + 收尾轮都过同一把尺
-    run(build_case_design_graph)
-    assert usage.rounds == after_react + 2         # 第二张图接着记，不许另开一本
+    after_first = usage.rounds
+    assert after_first == 2                       # 工具轮 + 收尾轮都过同一把尺
+    run(build_agent_graph)
+    assert usage.rounds == after_first + 2         # 第二轮接着记，不许另开一本
 
 
 def test_sse_done_frame_carries_the_snapshot(tmp_path):

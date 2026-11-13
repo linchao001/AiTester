@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  ApiError, chatApprove, chatResumeStream, chatSendStream, chatStop, deleteChatSession,
+  ApiError, chatAnswer, chatApprove, chatResumeStream, chatSendStream, chatStop, deleteChatSession,
   getCapabilities, getModels, getPending, getProjects, getSessionMessages, getSessions,
   type AgentInfo, type AuthDecision, type ChatMessage, type ChatSession, type ContextSnapshot, type HealthResponse,
   type PermMode, type PendingRunInfo, type Project, type StreamEvent,
@@ -343,26 +343,19 @@ export default function ChatPage({ health, healthError, onOpenSettings, onRetryH
     });
   }, [toast]);
 
-  /** 批准或拒绝一条待批：登记决策后立刻另起一条流续跑（拒绝也要跑，模型得收到拒绝继续作答）。
-   *  两步分开做才收敛重复提交：approve 失败根本不发起续跑。 */
-  const decide = useCallback(async (runId: string, callId: string,
-    decision: AuthDecision, remember: boolean) => {
-    if (resumeRunId) { toast("这条回答正在续跑，请稍候"); return; }
-    if (!health) { toast("后端未就绪，请稍候或重试"); return; }
+  /** 点卡之前的那道门（授权卡与问答卡共用）：续跑在途、后端未就绪、别的操作在跑，一律先说清楚再拒。 */
+  const cardGuard = useCallback((): boolean => {
+    if (resumeRunId) { toast("这条回答正在续跑，请稍候"); return false; }
+    if (!health) { toast("后端未就绪，请稍候或重试"); return false; }
     if (busyRef.current || loadingRef.current || mutRef.current) {
-      toast("上一条操作还在执行，请稍候"); return;
+      toast("上一条操作还在执行，请稍候"); return false;
     }
-    // 占位必须在登记之前同步落下：resumeRunId 要等 approve 成功才置位，靠它挡不住一个 RTT 内的第二次点击
-    busyRef.current = true;
-    try {
-      await chatApprove(runId, callId, decision, remember);
-    } catch (err) {
-      busyRef.current = false;
-      // 404「这条回答已经结束」/ 409「这条已经答过了」都是真相：重取表让卡片按后端的样子消失
-      toast(err instanceof ApiError ? err.message : "授权登记失败，请重试");
-      void reloadPending();
-      return;
-    }
+    return true;
+  }, [health, resumeRunId, toast]);
+
+  /** 登记成功后的续跑段（授权与作答共用）：另起一条流，收尾仍归 drain。
+   *  抽出来是因为两种卡在「决策已落、该让模型往下走」之后逐字同形。 */
+  const startResume = useCallback(async (runId: string) => {
     setBusy(true);
     setResumeRunId(runId);
     stopRequestedRef.current = false;
@@ -386,7 +379,43 @@ export default function ChatPage({ health, healthError, onOpenSettings, onRetryH
       else errMsg = err instanceof ApiError ? err.message : "连接中断，本条回答未完成";
     }
     await drain({ optimistic: null, text: "", aborted, errMsg });
-  }, [busyRef, drain, health, reloadPending, resumeRunId, toast]);
+  }, [drain]);
+
+  /** 批准或拒绝一条待批：登记决策后立刻另起一条流续跑（拒绝也要跑，模型得收到拒绝继续作答）。
+   *  两步分开做才收敛重复提交：approve 失败根本不发起续跑。 */
+  const decide = useCallback(async (runId: string, callId: string,
+    decision: AuthDecision, remember: boolean) => {
+    if (!cardGuard()) return;
+    // 占位必须在登记之前同步落下：resumeRunId 要等 approve 成功才置位，靠它挡不住一个 RTT 内的第二次点击
+    busyRef.current = true;
+    try {
+      await chatApprove(runId, callId, decision, remember);
+    } catch (err) {
+      busyRef.current = false;
+      // 404「这条回答已经结束」/ 409「这条已经答过了」都是真相：重取表让卡片按后端的样子消失
+      toast(err instanceof ApiError ? err.message : "授权登记失败，请重试");
+      void reloadPending();
+      return;
+    }
+    await startResume(runId);
+  }, [cardGuard, reloadPending, startResume, toast]);
+
+  /** 问答卡作答：与 decide 同构（先登记再续跑），只是登记走 /chat/answer；
+   *  续跑仍是同一条流、同一张卡的位置（问答卡也由中断点吐出来）。 */
+  const answer = useCallback(async (runId: string, callId: string,
+    answers: Record<string, string>) => {
+    if (!cardGuard()) return;
+    busyRef.current = true;
+    try {
+      await chatAnswer(runId, callId, answers);
+    } catch (err) {
+      busyRef.current = false;
+      toast(err instanceof ApiError ? err.message : "作答提交失败，请重试");
+      void reloadPending();
+      return;
+    }
+    await startResume(runId);
+  }, [cardGuard, reloadPending, startResume, toast]);
 
   /** 待批期间的停止（裁定 10 第二条）：后端 cancel_pending 是挂起期唯一一次落盘，
    *  那条会话可能第一次出现，正看着它的用户必须重开才看得见截断行。 */
@@ -605,6 +634,7 @@ export default function ChatPage({ health, healthError, onOpenSettings, onRetryH
           resumeBusy={!!resumeRunId}
           onCopy={(t) => void copy(t)}
           onDecide={(runId, callId, decision, remember) => void decide(runId, callId, decision, remember)}
+          onAnswer={(runId, callId, answers) => void answer(runId, callId, answers)}
           onStopPending={(run) => void stopPending(run)}
           onChip={(t) => {
             // chip 只填值 + 聚焦，绝不自动发送；自增高交给 Composer 按 input 变化统一量

@@ -642,3 +642,12 @@
   /* 5) 「本地文件目录」那行的按钮会被同排输入框挤到换行（窄窗口下「📁 浏览…」断成两行），
         故不参与收缩。选择器弹窗本身由本机后端负责，前端这里没有任何新增形态。 */
   .field .ro .mini-btn{flex:none;white-space:nowrap}
+  /* 6) 原型没有问答卡（澄清子图把拿不准的问题报给用户裁决，属新增状态），卡片骨架仍复用
+        .kb-draft 那族，只缺「题下输入框」这一形态。取值逐项对齐原型既有的
+        .kb-composer textarea（边框/圆角/内边距/底色/12.5px 字号/1.6 行高），高度改自适应
+        （.field textarea 的 resize:vertical 口径），零新增色值；禁用态沿用第 1 条的灰化取值。 */
+  .kb-draft .d-sum .ask-input{display:block;width:100%;margin-top:5px;box-sizing:border-box;
+    border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:#fff;
+    font-size:12.5px;line-height:1.6;outline:none;resize:vertical;min-height:44px}
+  .kb-draft .d-sum .ask-input:focus{border-color:var(--primary)}
+  .kb-draft .d-sum .ask-input:disabled{background:#f7f4ee;color:#6d6459;cursor:not-allowed}

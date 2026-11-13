@@ -81,20 +81,8 @@ def test_first_start_seeds_and_persists(tmp_path: Path) -> None:
         "case_design": {
             "default_uid": "",
             "tool_ids": ["read", "write", "edit", "grep_search", "glob_search",
-                         "web_search", "knowledge_search", "task"],
-        },
-        "general-purpose": {
-            "default_uid": "",
-            "tool_ids": ["read", "grep_search", "glob_search", "web_search"],
-        },
-        "case_review": {
-            "default_uid": "",
-            "tool_ids": ["read", "grep_search", "glob_search", "web_search",
-                         "knowledge_search"],
-        },
-        "case_review_blind": {
-            "default_uid": "",
-            "tool_ids": ["read"],
+                         "read_html",
+                         "ocr", "web_search", "knowledge_search"],
         },
     }
 
@@ -105,14 +93,6 @@ def test_existing_file_is_not_reseeded(tmp_path: Path) -> None:
         "tool_state": {**_seed_tool_state(), "read": False},
         "agents": {
             "case_design": {"default_uid": "deepseek/deepseek-flash", "tool_ids": ["write"]},
-            # read 已被禁用 → 新补种的子智能体面里也不留 read（剥禁用工具对所有条目一视同仁）
-            "general-purpose": {"default_uid": "",
-                                "tool_ids": ["grep_search", "glob_search", "web_search"]},
-            "case_review": {
-                "default_uid": "",
-                "tool_ids": ["grep_search", "glob_search", "web_search", "knowledge_search"],
-            },
-            "case_review_blind": {"default_uid": "", "tool_ids": []},
         },
     }
     FileJsonConfigRepository(tmp_path / "capability_config.json").save(saved)
@@ -147,20 +127,7 @@ def test_hand_edited_drift_is_normalized_and_persisted(tmp_path: Path) -> None:
     stored = _stored(tmp_path)
     assert stored["version"] == 1  # version 归一到目录种子并被真正使用
     assert stored["tool_state"] == _seed_tool_state()  # bool("yes") 收敛为 True，与种子同值
-    assert stored["agents"] == {
-        "case_design": {"default_uid": "", "tool_ids": kept},
-        "general-purpose": {"default_uid": "",
-                            "tool_ids": ["read", "grep_search", "glob_search", "web_search"]},
-        "case_review": {
-            "default_uid": "",
-            "tool_ids": ["read", "grep_search", "glob_search", "web_search",
-                         "knowledge_search"],
-        },
-        "case_review_blind": {
-            "default_uid": "",
-            "tool_ids": ["read"],
-        },
-    }
+    assert stored["agents"] == {"case_design": {"default_uid": "", "tool_ids": kept}}
 
 
 def test_seed_identical_config_is_not_rewritten(tmp_path: Path) -> None:
@@ -189,12 +156,13 @@ def test_catalog_seeds_exactly_one_agent_and_eleven_tools() -> None:
         "edit",
         "grep_search",
         "glob_search",
+        "read_html",
+        "ocr",
         "pwsh",
         "bash",
         "web_search",
         "knowledge_search",
         "save_to_knowledge",
-        "task",
     ]
 
 
@@ -206,8 +174,7 @@ def test_get_view_tools_shape_and_carried_by(tmp_path: Path) -> None:
     assert read["group"] == "文件处理工具"
     assert read["enabled"] is True
     assert read["available"] is True and read["unavailable_reason"] is None
-    assert read["carried_by"] == ["case_design", "general-purpose", "case_review",
-                                  "case_review_blind"]
+    assert read["carried_by"] == ["case_design"]
     bash = next(t for t in view["tools"] if t["id"] == "bash")
     assert bash["os"] == "macOS / Linux"
     assert bash["enabled"] is _seed_tool_state()["bash"]
@@ -231,7 +198,7 @@ def test_get_view_agent_carries_readonly_prompt(tmp_path: Path) -> None:
     agent = capability.get_view()["agents"][0]
     assert agent["id"] == "case_design"
     assert agent["icon"] == "📋"
-    assert "## 职责" in agent["prompt"]
+    assert agent["prompt"].startswith("你是「用例设计智能体」")   # 只做自我介绍，细则在子图规程
     assert agent["default_uid"] == ""
     assert agent["effective_uid"] == ""
     assert agent["tool_ids"] == [
@@ -240,9 +207,10 @@ def test_get_view_agent_carries_readonly_prompt(tmp_path: Path) -> None:
         "edit",
         "grep_search",
         "glob_search",
+        "read_html",
+        "ocr",
         "web_search",
         "knowledge_search",
-        "task",
     ]
 
 
@@ -312,9 +280,7 @@ def test_set_agent_tools_keeps_order_and_dedups(tmp_path: Path) -> None:
     assert _stored(tmp_path)["agents"]["case_design"]["tool_ids"] == ["edit", "read", "write"]
     view = capability.get_view()
     assert view["agents"][0]["tool_ids"] == ["edit", "read", "write"]
-    assert [t["id"] for t in view["tools"] if t["carried_by"]] == [
-        "read", "write", "edit", "grep_search", "glob_search", "web_search",
-        "knowledge_search"]
+    assert [t["id"] for t in view["tools"] if t["carried_by"]] == ["read", "write", "edit"]
 
 
 def test_set_agent_tools_empty_list_is_allowed(tmp_path: Path) -> None:
@@ -322,14 +288,8 @@ def test_set_agent_tools_empty_list_is_allowed(tmp_path: Path) -> None:
     capability.set_agent_tools("case_design", [])
     assert _stored(tmp_path)["agents"]["case_design"]["tool_ids"] == []
     carried = {t["id"]: t["carried_by"] for t in capability.get_view()["tools"]}
-    # 主智能体清空后不再有携带者；剩下的携带者只可能来自子智能体那一张面
-    assert {tid: v for tid, v in carried.items() if v} == {
-        "read": ["general-purpose", "case_review", "case_review_blind"],
-        "grep_search": ["general-purpose", "case_review"],
-        "glob_search": ["general-purpose", "case_review"],
-        "web_search": ["general-purpose", "case_review"],
-        "knowledge_search": ["case_review"],
-    }
+    # 主智能体清空后不再有任何携带者：目录里只剩这一个可配置智能体
+    assert {tid: v for tid, v in carried.items() if v} == {}
 
 
 def test_set_agent_tools_rejects_disabled_tool(tmp_path: Path) -> None:
@@ -344,9 +304,10 @@ def test_set_agent_tools_rejects_disabled_tool(tmp_path: Path) -> None:
         "write",
         "grep_search",
         "glob_search",
+        "read_html",
+        "ocr",
         "web_search",
         "knowledge_search",
-        "task",
     ]
 
 
@@ -425,9 +386,10 @@ def test_disable_tool_strips_every_agent(tmp_path: Path) -> None:
         "edit",
         "grep_search",
         "glob_search",
+        "read_html",
+        "ocr",
         "web_search",
         "knowledge_search",
-        "task",
     ]
 
 
@@ -492,17 +454,6 @@ def test_migration_does_not_overwrite_existing_new_key(tmp_path: Path) -> None:
     stored = _stored(tmp_path)
     assert stored["agents"] == {
         "case_design": {"default_uid": "", "tool_ids": ["write"]},
-        "general-purpose": {"default_uid": "",
-                            "tool_ids": ["read", "grep_search", "glob_search", "web_search"]},
-        "case_review": {
-            "default_uid": "",
-            "tool_ids": ["read", "grep_search", "glob_search", "web_search",
-                         "knowledge_search"],
-        },
-        "case_review_blind": {
-            "default_uid": "",
-            "tool_ids": ["read"],
-        },
     }
 
 
@@ -520,15 +471,15 @@ def test_agent_state_returns_copy_and_is_public(tmp_path: Path) -> None:
     state = capability.agent_state("case_design")
     assert state == {
         "default_uid": "",
-        "tool_ids": ["read", "write", "edit", "grep_search", "glob_search", "web_search",
-                     "knowledge_search", "task"],
+        "tool_ids": ["read", "write", "edit", "grep_search", "glob_search", "read_html", "ocr",
+                     "web_search", "knowledge_search"],
     }
     state["tool_ids"].append("pwsh")
     state["default_uid"] = "hacked"
     assert capability.agent_state("case_design") == {
         "default_uid": "",
-        "tool_ids": ["read", "write", "edit", "grep_search", "glob_search", "web_search",
-                     "knowledge_search", "task"],
+        "tool_ids": ["read", "write", "edit", "grep_search", "glob_search", "read_html", "ocr",
+                     "web_search", "knowledge_search"],
     }
 
 

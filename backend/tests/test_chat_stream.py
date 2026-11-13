@@ -12,8 +12,8 @@ from aitester.agents import find_agent
 from aitester.adapters.llm import MockProvider, ProviderError
 from aitester.config import Settings
 from aitester.memory import FileMemoryStore
-from aitester.orchestration import build_agent_graph
-from aitester.orchestration.run_control import RUN_CONTROL_KEY, RunControl
+from aitester.agents.case_design import CASE_DESIGN_ORCHESTRATION
+from aitester.kernel import RUN_CONTROL_KEY, RunControl
 from aitester.services import ChatService
 from aitester.services.agent_runtime import AgentInstance, AgentRuntime
 from aitester.services.capability_config import CapabilityConfigService
@@ -126,7 +126,7 @@ def test_disconnect_persists_truncated_row(tmp_path, project) -> None:
 
 def test_disconnect_multi_round_persists_last_round_prefix(tmp_path, project) -> None:
     """多轮断开钉语义：落盘取「末轮已投递前缀」，与 done 路径的 reply 同口径——
-    chat.py stream_turn 的 `visible[max(visible)]` 与 agent_graph.py 的 turn 覆盖分支
+    chat.py stream_turn 的 `visible[max(visible)]` 与 case_design/graph.py 的 turn 覆盖分支
     （后写的非工具轮 content 覆盖前面的）一致：中间轮文本折成 📝 步骤、不落正文，
     不许被"顺手修成"拼接全部轮次。"""
     svc_proj, pid, root = project
@@ -140,7 +140,7 @@ def test_disconnect_multi_round_persists_last_round_prefix(tmp_path, project) ->
                              AgentInstance(agent_id=agent_id,
                                            system_prompt=find_agent("case_design").prompt,
                                            provider=provider, tools=local_tools(root),
-                                           build_graph=build_agent_graph))
+                                           orchestration=CASE_DESIGN_ORCHESTRATION))
     svc = ChatService(sessions=SessionLocator(svc_proj), projects=svc_proj, agent_runtime=runtime)
     prepared = svc.prepare("", "写文件", "case_design", pid)
     stream = svc.stream_turn(prepared)
@@ -208,7 +208,7 @@ def test_send_fold_keeps_trace_and_model(tmp_path, project) -> None:
     svc = _service(tmp_path, svc_proj)
     result = svc.send("s1", "生成用例", "case_design", pid)
     assert result["trace"] == [
-        "services", "context", "orchestration", "adapters", "memory", "storage"]
+        "services", "context", "agents", "adapters", "memory", "storage"]
     assert result["model"] == "mock/mock"
     assert result["reply"] == "[mock] 生成用例"
     assert result["steps"] == [] and result["drafts"] == []
@@ -228,11 +228,11 @@ def test_send_fold_keeps_tool_trace_entries(tmp_path, project) -> None:
                              AgentInstance(agent_id=agent_id,
                                            system_prompt=find_agent("case_design").prompt,
                                            provider=provider, tools=local_tools(root),
-                                           build_graph=build_agent_graph))
+                                           orchestration=CASE_DESIGN_ORCHESTRATION))
     svc = ChatService(sessions=SessionLocator(svc_proj),
                       projects=svc_proj, agent_runtime=runtime)
     result = svc.send("s1", "写文件", "case_design", pid)
-    assert result["trace"] == ["services", "context", "orchestration", "adapters",
+    assert result["trace"] == ["services", "context", "agents", "adapters",
                                "tool:write", "memory", "storage"]
     assert result["steps"] == [{"tool": "write", "ok": True, "round": 1,
                                 "detail": '{"file_path": "t.txt", "content": "v"}'}]

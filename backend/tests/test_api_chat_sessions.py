@@ -262,6 +262,7 @@ def test_send_to_foreign_agent_session_returns_404(tmp_path: Path) -> None:
 def test_send_returns_nonempty_steps_at_http_level(tmp_path: Path) -> None:
     from langchain_core.messages import ToolMessage
 
+    from aitester.agents.case_design import react_orchestration
     from aitester.services.agent_runtime import AgentInstance
 
     class _FakeGraph:
@@ -282,7 +283,7 @@ def test_send_returns_nonempty_steps_at_http_level(tmp_path: Path) -> None:
         agent_runtime=SimpleNamespace(
             build=lambda agent_id, session_id, provider_override=None, cwd=".", **_: AgentInstance(
                 agent_id=agent_id, system_prompt="p", provider=MockProvider(),
-                tools=[], build_graph=lambda provider, tools: _FakeGraph())),
+                tools=[], orchestration=react_orchestration(lambda provider, tools: _FakeGraph()))),
         sessions=application.state.sessions,
         projects=application.state.project_config,
     )

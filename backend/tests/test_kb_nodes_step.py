@@ -1,7 +1,7 @@
 """T5：三层节点桶 job 通道（list/upsert/delete）+ 插件 entry point + watch_dirs 落地面。
 
 评审修复版（R-16 + Minor 1/3/4/5/6/7/8）：
-- 夹具一律换成**全字段 DraftNode dump**（剥 op/reason 即 T8 回写 payload 形状，priority 保留），
+- 夹具一律换成**全字段 payload**（即 T8 回写 payload 形状，priority 保留），
   chain/story 的 priority 与空列表字段都在夹具里——旧夹具省略跨层共用字段，正好看不见 R-16 缺陷。
 - 字段保真断言**走 job 通道**（run_job_sync upsert → case_nodes_list 读回逐字段等值），
   三层 list/upsert/delete 全覆盖（Minor 5），不只测纯函数。
@@ -15,7 +15,6 @@ from typing import Any
 
 import pytest
 
-from aitester.case_design.schema import DraftNode
 from aitester.memory.reme.config import KbConfig, build_reme_config
 from aitester.memory.reme.manager import RemeMemoryManager, _ensure_node_buckets
 from aitester.memory.reme.steps import (
@@ -29,11 +28,27 @@ from aitester.memory.reme.steps import (
 # 账本/夹具零产品线业务名词（全局约束）：一律用「实体甲/实体乙」这类中性名。
 
 
+# 全字段形状：三层共有的 type/id/name/priority + 各层专有字段（回写 payload 的原样形状）
+_ALL_FIELDS: tuple[str, ...] = (
+    "type", "id", "name",
+    "level", "parent", "business_scope", "excluded",
+    "chains", "actor", "preconditions", "trigger", "expected", "assumptions",
+    "story", "scenario", "entities", "directions",
+    "priority",
+)
+
+
 def _payload(layer: str, **fields: Any) -> dict:
-    """全字段 DraftNode dump → 回写 payload 形状（剥 op/reason；priority 保留，R-16）。"""
-    payload = DraftNode(type=layer, **fields).model_dump()
-    payload.pop("op")
-    payload.pop("reason")
+    """全字段 payload → 回写形状（priority 保留，R-16）。"""
+    payload: dict[str, Any] = {
+        "type": layer, "id": "", "name": "",
+        "level": 0, "parent": "", "business_scope": "", "excluded": "",
+        "chains": [], "actor": "", "preconditions": "", "trigger": "",
+        "expected": "", "assumptions": [],
+        "story": "", "scenario": "", "entities": [], "directions": [],
+        "priority": "P1",
+    }
+    payload.update(fields)
     return payload
 
 
@@ -90,8 +105,8 @@ def _expected_front_keys(layer: str) -> list[str]:
 
 
 def test_fixtures_are_full_draft_node_dumps():
-    """夹具钉桩：每份都是全字段 dump（含 chain/story 的 priority 与其它层的空列表字段）。"""
-    expected = set(DraftNode.model_fields) - {"op", "reason"}
+    """夹具钉桩：每份都是全字段 payload（含 chain/story 的 priority 与其它层的空列表字段）。"""
+    expected = set(_ALL_FIELDS)
     for node in (CHAIN_NODE, STORY_NODE, POINT_NODE):
         assert set(node) == expected
     assert CHAIN_NODE["priority"] == "P0" and CHAIN_NODE["chains"] == []
@@ -234,7 +249,7 @@ def test_field_fidelity_all_layers_via_job_channel(tmp_path):
 
 
 def test_empty_carried_fields_survive_job_channel(tmp_path):
-    """共用字段缺省（priority 未给 → DraftNode 默认 P1）与层内空列表（assumptions=[]）
+    """共用字段缺省（priority 用夹具默认 P1）与层内空列表（assumptions=[]）
     走 job 通道后必须「键在、值原样」回来——宇宙读回不许出现缺键。"""
     _seed_kb(tmp_path)
     mgr = _mgr(tmp_path)
@@ -357,7 +372,7 @@ def test_cf1_buckets_exist_and_are_in_watch_dirs_before_application_ctor(tmp_pat
     非运行期硬保证；当前根递归轮询下后建桶也会被兜住，见 test_cf2 备注）。"""
     import reme
     from reme.knowledge.store import knowledge_watch_dirs
-    from aitester.case_design.constants import NODE_BUCKETS
+    from aitester.memory.reme.node_schema import NODE_BUCKETS
 
     # CF-1a 事实面：reme 的发布桶与 augment 产物都不含新桶
     from reme.knowledge.store import PUBLISHED_BUCKETS

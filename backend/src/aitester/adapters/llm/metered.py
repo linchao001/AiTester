@@ -1,9 +1,9 @@
 """provider 装饰器：把计量缝装在所有调用流唯一共用的那一层。
 
-生产链路实际经过这里的只有两条出口：主会话与 case_design 专属图的 `stream_messages`
-（`agent_graph.py:98`，子智能体与评审子走同一个 bound provider）和 `echo` 的 `complete`
-（`graph.py:18`）；`invoke_messages` 与 `bind_tools` 也一并包上，是因为它们是 provider
-协议的其余成员——`MockProvider.stream_messages` 自调的是自己那一份，不经过这层。
+生产链路实际经过这里的只有两条出口：主会话的 `stream_messages`（`agent_graph.py`，
+子智能体走同一个 bound provider）和 `echo` 的 `complete`（`graph.py:18`）；
+`invoke_messages` 与 `bind_tools` 也一并包上，是因为它们是 provider 协议的其余成员——
+`MockProvider.stream_messages` 自调的是自己那一份，不经过这层。
 三条出口 + `bind_tools` 都在这里过一遍账，所以尺只有一把（CM-5）。真值不回写估算样本
 之外的地方：`note_response(None, …)` 就是一次「这轮没有真值」的声明（R-C1）。
 """

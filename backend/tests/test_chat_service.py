@@ -7,7 +7,7 @@ from aitester.agents import find_agent
 from aitester.adapters.llm import MockProvider, ProviderConfigError
 from aitester.adapters.llm import openai_compat
 from aitester.config import Settings
-from aitester.orchestration.auth_rules import DEFAULT_PERM_MODE
+from aitester.authorization import DEFAULT_PERM_MODE
 from aitester.services import ChatService
 from aitester.services.agent_runtime import AgentRuntime
 from aitester.services.capability_config import CapabilityConfigService
@@ -55,7 +55,7 @@ def test_echo_full_chain_trace_and_reply() -> None:
     assert result["trace"] == [
         "services",
         "context",
-        "orchestration",
+        "agents",
         "adapters",
         "memory",
         "storage",
@@ -81,7 +81,7 @@ def test_send_uses_injected_provider_and_reports_model(tmp_path, project) -> Non
     assert result["trace"] == [
         "services",
         "context",
-        "orchestration",
+        "agents",
         "adapters",
         "memory",
         "storage",
@@ -189,7 +189,9 @@ def test_send_passes_drafts_through(tmp_path, project):
     from langchain_core.messages import ToolMessage
 
     svc_proj, pid, _ = project
+    # 与 PrepareKbWriteTool 的真实产出同形状：草案判别只看 artifact.kind，不与工具名耦合
     draft = {
+        "kind": "save",
         "op": "create", "title": "n", "content": "c", "bucket": "business/wiki",
         "summary": "s", "path": "business/wiki/n.md", "abs_display": "P",
         "base": None, "mtime": 0,
@@ -197,7 +199,7 @@ def test_send_passes_drafts_through(tmp_path, project):
 
     class _FakeGraph:
         # run_graph 驱动翻到 graph.stream：假图改吐 custom turn + tools updates，
-        # draft 仍从 prepare_kb_write 的 ToolMessage.artifact 走草案通道。下面断言一字未动。
+        # 草案仍从 ToolMessage.artifact 走草案通道（按 artifact.kind 判别）。下面断言一字未动。
         def stream(self, state, *, config=None, stream_mode=None):
             yield ("custom", {"type": "turn", "round": 1, "text": "", "stopped": False,
                               "tool_calls": [{"id": "c1", "name": "prepare_kb_write",
@@ -211,7 +213,7 @@ def test_send_passes_drafts_through(tmp_path, project):
     from aitester.services.agent_runtime import AgentInstance
     runtime = SimpleNamespace(build=lambda aid, sid, provider_override=None, cwd=".", **_: AgentInstance(
         agent_id=aid, system_prompt="p", provider=MockProvider(), tools=[],
-        build_graph=lambda provider, tools: _FakeGraph()))
+        orchestration=react_orchestration(lambda provider, tools: _FakeGraph())))
     service = ChatService(agent_runtime=runtime, projects=svc_proj)
     out = service.send("kb-console", "记一笔", "case_design", pid)
     assert out["drafts"] == [draft]
@@ -221,20 +223,20 @@ def test_send_passes_drafts_through(tmp_path, project):
 from types import SimpleNamespace
 
 from aitester.memory import FileMemoryStore, InMemoryMemoryStore
-from aitester.orchestration.agent_graph import build_agent_graph
+from aitester.agents.case_design import CASE_DESIGN_ORCHESTRATION, react_orchestration
 from aitester.services.agent_runtime import AgentInstance
 
 
 def _sentinel_runtime():
     """provider 解析与记忆选型互不相关：假 runtime 只把注入的 provider 原样回出来。
 
-    build_graph 用真实单节点拓扑（tools=[] 退化为直答）：裁剪断言要看进 prompt 的
+    CASE_DESIGN_ORCHESTRATION 用真实单节点拓扑（tools=[] 退化为直答）：裁剪断言要看进 prompt 的
     langchain 消息对象，echo 路径（provider.complete，收 dict）抓不到。
     """
     return SimpleNamespace(build=lambda agent_id, session_id, provider_override=None, cwd=".", **_:
                            AgentInstance(agent_id=agent_id, system_prompt="p",
                                          provider=provider_override or MockProvider(),
-                                         tools=[], build_graph=build_agent_graph))
+                                         tools=[], orchestration=CASE_DESIGN_ORCHESTRATION))
 
 
 def _recording_runtime():
@@ -245,7 +247,7 @@ def _recording_runtime():
         calls.append({"agent_id": agent_id, "session_id": session_id, "cwd": cwd})
         return AgentInstance(agent_id=agent_id, system_prompt="p",
                              provider=provider_override or MockProvider(),
-                             tools=[], build_graph=build_agent_graph)
+                             tools=[], orchestration=CASE_DESIGN_ORCHESTRATION)
 
     return SimpleNamespace(build=_build, calls=calls)
 
@@ -419,7 +421,7 @@ def test_send_stores_failed_tool_step(tmp_path, project) -> None:
     svc.agent_runtime = SimpleNamespace(
         build=lambda agent_id, session_id, provider_override=None, cwd=".", **_: AgentInstance(
             agent_id=agent_id, system_prompt="p", provider=MockProvider(), tools=[],
-            build_graph=lambda provider, tools: _FakeGraph()))
+            orchestration=react_orchestration(lambda provider, tools: _FakeGraph())))
     result = svc.send("", "读文件", "case_design", pid)
     assert result["steps"] == [expected]  # API/done 无 result
     stored = open_session_store(root, "case_design").messages(result["session_id"])

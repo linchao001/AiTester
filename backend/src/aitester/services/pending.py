@@ -11,6 +11,8 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from aitester.kernel.gate import ANSWER
+
 if TYPE_CHECKING:                       # 只在类型层：services.chat 反向 import 本模块
     from aitester.services.chat import PreparedRun
 
@@ -111,6 +113,19 @@ class PendingRegistry:
             if call_id not in known or call_id in entry.answers:
                 raise CallDecidedError(CALL_DECIDED_DETAIL)
             entry.answers[call_id] = {"decision": decision, "remember": remember}
+
+    def answer_text(self, run_id: str, call_id: str, answers: dict[str, str]) -> None:
+        """问答卡的作答：与授权决策同队列、同校验，续跑值多带一份 `answers`。"""
+        with self._lock:
+            entry = self._runs.get(run_id)
+            if entry is None:
+                raise PendingGoneError(PENDING_GONE_DETAIL)
+            known = {c["call_id"] for c in entry.queue}
+            if call_id not in known or call_id in entry.answers:
+                raise CallDecidedError(CALL_DECIDED_DETAIL)
+            entry.answers[call_id] = {
+                "decision": ANSWER, "remember": False, "answers": dict(answers),
+            }
 
     def _next_resumable(self, run_id: str) -> tuple[PendingEntry, str]:
         entry = self._runs.get(run_id)

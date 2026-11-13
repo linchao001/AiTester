@@ -19,6 +19,9 @@ dependencies = [
   "agentscope==2.0.9",
   # 节点 markdown 的 frontmatter 读写（services/kb/steps.py）；不依赖 reme 链的传递可得性
   "PyYAML>=6",
+  # OCR 工具（adapters/tools/ocr_tools）：图片识别只走 RapidOCR，属环境必备依赖
+  "rapidocr>=3.0",
+  "onnxruntime>=1.17",
 ]
 
 [dependency-groups]

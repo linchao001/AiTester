@@ -13,24 +13,31 @@ from aitester.adapters.llm import MockProvider
 from aitester.adapters.tools import build_default_registry
 from aitester.adapters.tools.file_tools.fs_tool import resolve_path
 from aitester.adapters.tools.file_tools.observation import FileObservationStore
-from aitester.orchestration import build_agent_graph, stream_graph
-from aitester.orchestration.auth_rules import (
-    PERM_MODE_DETAIL,
-    PERM_MODES,
-    PermModeError,
+from aitester.agents.case_design import build_agent_graph
+from aitester.agents.case_design.auth_rules import (
     needs_approval,
     plan_target,
     tool_ids_for,
+)
+from aitester.agents.case_design.gate import plan_items
+from aitester.authorization import (
+    PERM_MODE_DETAIL,
+    PERM_MODES,
+    GateContext,
+    PermModeError,
+    build_gate_context,
     validate_perm_mode,
 )
-from aitester.orchestration.checkpoint import drop_thread, get_checkpointer
-from aitester.orchestration.gate import (
+from aitester.kernel import (
     APPROVE,
     REJECT,
-    build_gate_context,
-    decision_from,
-    plan_items,
+    drop_thread,
+    get_checkpointer,
+    route_after_gate,
+    run_graph,
+    stream_graph,
 )
+from aitester.kernel.gate import GateAuthError, decision_from
 from streaming_fakes import ChunkedStreamMixin
 
 
@@ -79,7 +86,6 @@ def _outside(name: str = "out.md") -> dict:
 
 
 def _gate_ctx(tmp_path: Path, perm_mode: str, remembered: set[str] | None = None) -> "GateContext":
-    from aitester.orchestration.gate import GateContext
     # 传进来的集合必须原样挂上（哪怕还是空的）：记住表靠同一对象身份被 gate 回填
     return GateContext(perm_mode=perm_mode,
                        project_dir=str(resolve_path(str(tmp_path / "proj"), ".")),
@@ -424,7 +430,6 @@ def test_remember_lands_only_after_the_whole_loop(tmp_path: Path) -> None:
 def test_all_rejected_routes_back_to_agent(tmp_path: Path) -> None:
     """全拒不经过 tools 节点：断言路由函数本身，不吃 ToolNode 拿到空清单时「恰好不报错」的巧合。"""
     from langchain_core.messages import ToolMessage
-    from aitester.orchestration.agent_graph import route_after_gate
     assert route_after_gate({"messages": [AIMessage(content="", tool_calls=[])]}) == "agent"
     call = {"id": "c1", "name": "write", "args": {}, "type": "tool_call"}
     assert route_after_gate({"messages": [AIMessage(content="", tool_calls=[call])]}) == "tools"
@@ -459,7 +464,6 @@ def test_remembered_set_reaps_the_next_identical_call(tmp_path: Path) -> None:
 
 
 def test_decision_from_rejects_garbage(tmp_path: Path) -> None:
-    from aitester.orchestration.gate import GateAuthError
     assert decision_from({"decision": "approve", "remember": None}) == {"decision": "approve", "remember": False}
     for bad in (None, "approve", {"decision": "yes"}, {}):
         with pytest.raises(GateAuthError):
@@ -476,16 +480,14 @@ def test_wait_event_strict_keys_and_pending_finish(tmp_path: Path) -> None:
                                [HumanMessage(content="跑命令")], thread_id="w2", gate=ctx))
     wait = [e for e in events if e["type"] == "wait"][0]
     assert sorted(wait) == sorted(["type", "call_id", "tool", "action", "target",
-                                   "command", "cwd", "subagent"])
+                                   "command", "cwd"])
     assert wait["call_id"] == "c1" and wait["tool"] == "pwsh"
-    assert wait["subagent"] is None                        # 父层挂起：来源键在场但为空（R3）
     assert wait["command"] == "pytest -q"                  # 批准前必须看全
     assert wait["cwd"] == "D:/elsewhere"
     assert events[-1]["pending"] is True
 
 
 def test_run_graph_shell_shape_unchanged(tmp_path: Path) -> None:
-    from aitester.orchestration.agent_graph import run_graph
     out = run_graph(build_agent_graph, ScriptProvider([AIMessage(content="直答")]), [],
                     [HumanMessage(content="生成用例")])
     assert set(out) == {"reply", "tool_traces", "drafts"}     # 壳形状一字不动

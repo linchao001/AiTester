@@ -71,8 +71,6 @@ export interface AgentInfo {
 export interface CapabilityResponse {
   tools: ToolInfo[];
   agents: AgentInfo[];
-  /** 子智能体（被派发用）：与 agents 同形状，不进聊天页直选面（结构锁）。 */
-  subagents: AgentInfo[];
 }
 
 /** 带 HTTP 状态码与解析后响应体的 API 错误（Error 子类，旧 catch 路径兼容）。 */
@@ -384,11 +382,11 @@ export interface ContextSnapshot {
 export type PermMode = "free" | "boundary" | "strict";
 export type AuthDecision = "approve" | "reject";
 
-/** 一次子智能体派发的三元组：call_id 对齐子卡与授权来源行，name/title 均为中文展示名。 */
-export interface SubagentRef {
-  call_id: string;
-  name: string;
-  title: string;
+/** 问答卡里的一道题：`id` 是作答键，`default` 是用户跳过时直接写进正文的表述。 */
+export interface AskQuestion {
+  id: string;
+  question: string;
+  default: string;
 }
 
 /** 一条 SSE 帧的落地形态：`event:` 名进 type，`data:` 的单行 JSON 摊平进来（与 router `_frame` 一一对应）。 */
@@ -396,13 +394,15 @@ type Frame<T extends string, P> = { type: T } & P;
 export type StreamEvent =
   | Frame<"start", { run_id: string; session_id: string }>
   | Frame<"delta", { round: number; text: string }>
-  | Frame<"call", { tool: string; round: number; detail: string; subagent?: SubagentRef }>
-  | Frame<"step", { tool: string; ok: boolean; round: number; detail: string; subagent?: SubagentRef }>
+  | Frame<"call", { tool: string; round: number; detail: string }>
+  | Frame<"step", { tool: string; ok: boolean; round: number; detail: string }>
   | Frame<"draft", { draft: KbDraft }>
-  | Frame<"wait", { call_id: string; tool: string; action: string; target: string;
-                    command: string; cwd: string; run_id: string; subagent: SubagentRef | null }>
-  | Frame<"sub", { phase: "start" | "done" | "fail"; call_id: string; name: string; title: string;
-                   ok?: boolean; elapsed_ms?: number; tools?: number }>
+  // wait 两种形状共用一条通道与一条续跑路径，前端按 kind 分派卡片：
+  // 六键授权卡不带 kind（既有消费侧零改动），问答卡带 kind="ask" 与整组问题。
+  | Frame<"wait", { kind?: undefined; call_id: string; tool: string; action: string;
+                    target: string; command: string; cwd: string; run_id: string }>
+  | Frame<"wait", { kind: "ask"; call_id: string; title: string;
+                    questions: AskQuestion[]; run_id: string }>
   | Frame<"done", { reply: string; steps: ChatStep[]; session_id: string; title: string; stopped: boolean; context: ContextSnapshot | null }>
   | Frame<"error", { detail: string }>;
 
@@ -415,7 +415,7 @@ export interface StreamBody {
   perm_mode?: PermMode;
 }
 
-const STREAM_EVENTS = new Set(["start", "delta", "call", "step", "draft", "wait", "sub", "done", "error"]);
+const STREAM_EVENTS = new Set(["start", "delta", "call", "step", "draft", "wait", "done", "error"]);
 
 /** POST + 流解析：EventSource 不能带 JSON body，WebSocket 又是多余的语义，故 fetch + getReader 手解。
  *  守门未过时后端回普通 JSON（400/404/502），照 apiFetch 口径抛 ApiError；守门过后才有事件。
@@ -497,20 +497,32 @@ export function chatStop(runId: string): Promise<{ ok: boolean }> {
     method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ run_id: runId }) });
 }
 
-export interface PendingCallInfo {
+/** 授权卡的载荷：六键全必填（wait 事件原样透传；卡片标题位取 action，命令全文取 command）。 */
+export interface PendingAuthCall {
+  kind: "auth";
   call_id: string;
   tool: string;
   action: string;      // 中文动作短语，卡片标题位（R11：不走 DETAIL_MAX 截断）
   target: string;      // 写盘目标路径 / 命令的工作目录，读类调用为空串
   command: string;     // 命令全文，非命令类为空串
   cwd: string;
-  /** 来自哪次子智能体派发（R3）；父层自己的调用为 null。 */
-  subagent: SubagentRef | null;
 }
 
-export interface PendingDecidedCall extends PendingCallInfo {
-  decision: AuthDecision;
+/** 问答卡的载荷（kind="ask"）：澄清子图把拿不准的问题整组报给用户裁决。 */
+export interface PendingAskCall {
+  kind: "ask";
+  call_id: string;
+  title: string;          // 这组问题的总标题（如「这份需求的验收口径」）
+  questions: AskQuestion[];   // 逐题作答，至少一道（后端校验）
 }
+
+/** 等待卡载荷：按 kind 判别整卡形状——两种卡共用一条 wait 通道、一条续跑路径。 */
+export type PendingCallInfo = PendingAuthCall | PendingAskCall;
+
+/** 已答项：授权卡是批准/拒绝，问答卡恒为 "answer"（与后端 gate.ANSWER 同字面）。 */
+export type PendingDecidedCall =
+  | (PendingAuthCall & { decision: AuthDecision })
+  | (PendingAskCall & { decision: "answer" });
 
 export interface PendingRunInfo {
   run_id: string;
@@ -529,6 +541,14 @@ export function chatApprove(runId: string, callId: string, decision: AuthDecisio
   return apiFetch<null>("/api/chat/approve", {
     method: "POST", headers: JSON_HEADERS,
     body: JSON.stringify({ run_id: runId, call_id: callId, decision, remember }) });
+}
+
+/** 问答卡作答：204 无体。404=这条已结束，409=这组已经答过；续跑仍走 /chat/resume/stream。 */
+export function chatAnswer(runId: string, callId: string,
+  answers: Record<string, string>): Promise<null> {
+  return apiFetch<null>("/api/chat/answer", {
+    method: "POST", headers: JSON_HEADERS,
+    body: JSON.stringify({ run_id: runId, call_id: callId, answers }) });
 }
 
 /** 待批表按「智能体 × 项目」取（R14）：挂起那轮没落盘，刷新后前端只认得这两个键。 */

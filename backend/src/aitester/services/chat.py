@@ -8,16 +8,20 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from aitester.adapters.llm import LlmProvider, MockProvider, ProviderConfigError
 from aitester.adapters.tools.base import AiTooler
 from aitester.agents import is_platform_agent
-from aitester.case_design.env import CaseDesignEnv
+from aitester.authorization import DEFAULT_PERM_MODE, GateContext, build_gate_context, validate_perm_mode
 from aitester.context import ContextBuilder, PassthroughContextBuilder
 from aitester.context.usage import ContextUsage
+from aitester.kernel import Orchestration, RunControl, drop_thread, new_thread_id
+from aitester.kernel.events import (
+    ASK as _ASK,
+    ASK_KEYS as _ASK_KEYS,
+    STEP_KEYS as _STEP_KEYS,
+    WAIT_KEYS as _WAIT_KEYS,
+    is_ask as _is_ask,
+    public_steps as _public_steps,
+    steps_for_disk as _steps_for_disk,
+)
 from aitester.memory import InMemoryMemoryStore, MemoryStore
-from aitester.orchestration import drop_thread, new_thread_id, run_echo, stream_graph
-from aitester.orchestration.agent_graph import stream_create_agent_graph
-from aitester.orchestration.auth_rules import DEFAULT_PERM_MODE, validate_perm_mode
-from aitester.orchestration.gate import GateContext, build_gate_context
-from aitester.orchestration.graph_registry import GraphBuilder
-from aitester.orchestration.run_control import RunControl
 from aitester.services.agent_runtime import AgentRuntime
 from aitester.services.pending import (
     PENDING_GONE_DETAIL,
@@ -47,49 +51,7 @@ KB_ASSISTANT_ID = "kb_assistant"
 
 logger = logging.getLogger(__name__)
 
-# done/step 事件里喂给 UI 的过程块字段：严格取键，缺字段即 KeyError（不兜默认防假绿）
-_STEP_KEYS = ("tool", "ok", "round", "detail")
-# 磁盘多 result（全量工具输出）；对外 API/SSE 仍只暴露 _STEP_KEYS
-_DISK_STEP_KEYS = ("tool", "ok", "round", "detail", "result")
-
-# wait 事件喂给 pending 队列的字段：严格取键，缺字段即 KeyError（与 _STEP_KEYS 同口径）。
-# subagent 是 R3 的来源标注：父层 None、子层为卡片出处；pending 表原样透给 /chat/pending。
-_WAIT_KEYS = ("call_id", "tool", "action", "target", "command", "cwd", "subagent")
-
-
-def _public_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [{k: s[k] for k in _STEP_KEYS} for s in steps]
-
-
-def _steps_for_disk(
-    outcome: dict[str, Any] | None, public: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """用 finish.tool_traces 给本段 steps 补 result；续跑时 public 含前段，traces 只覆盖尾部。"""
-    traces = (outcome or {}).get("tool_traces")
-    if not isinstance(traces, list) or not traces:
-        return list(public)
-    out = [dict(s) for s in public]
-    if len(out) >= len(traces):
-        base = len(out) - len(traces)
-        for i, t in enumerate(traces):
-            out[base + i] = {
-                "tool": t["tool"],
-                "ok": t["ok"],
-                "round": t["round"],
-                "detail": t["detail"],
-                "result": str(t.get("result", "")),
-            }
-        return out
-    return [
-        {
-            "tool": t["tool"],
-            "ok": t["ok"],
-            "round": t["round"],
-            "detail": t["detail"],
-            "result": str(t.get("result", "")),
-        }
-        for t in traces
-    ]
+# 过程块的字段与两个折返壳住在内核事件词表里：严格取键的消费口径全仓只有一份。
 
 
 @dataclass(frozen=True)
@@ -104,7 +66,8 @@ class PreparedRun:
     message: str
     provider: LlmProvider
     system_prompt: str
-    build: GraphBuilder
+    # 本智能体自己的编排层（拓扑 + 事件流）：服务层拿着它执行，不认智能体名字、不分叉
+    orchestration: Orchestration
     tools: list[AiTooler]
     memory: MemoryStore
     messages: list[BaseMessage]
@@ -113,12 +76,9 @@ class PreparedRun:
     project_id: str = ""
     project_dir: str = ""         # expanduser 再 resolve：判定与续跑守卫都认它
     gate: GateContext | None = None
-    case_env: CaseDesignEnv | None = None   # 专属 loop 的注入通道（None=直通）
     # 本回合的上下文累加件（装配根造好、provider/工具共用同一本）：手工装配的挂具实例
     # 没有它 ⇒ None ⇒ 落盘与终帧的 context 键都是 null，界面显「—」
     usage: ContextUsage | None = None
-    # 事件折流走哪条实现："react"=stream_graph，"create_agent"=stream_create_agent_graph
-    stream_kind: str = "react"
 
 
 class ChatService:
@@ -156,10 +116,10 @@ class ChatService:
         system_prompt: str,
     ) -> dict[str, Any]:
         """echo 专用的一次性回合：七层 trace 是它的验收物，故与 send 路径分开留。"""
-        trace: list[str] = ["services", "context", "orchestration", "adapters"]
+        trace: list[str] = ["services", "context", "agents", "adapters"]
         history = self.memory.recall(key)[-HISTORY_MAX:]
         messages = self.context.build(system_prompt, history, message)
-        reply = run_echo(provider, messages)
+        reply = provider.complete(messages)
 
         self.memory.save(key, "user", message)
         self.memory.save(key, "assistant", reply)
@@ -288,7 +248,7 @@ class ChatService:
             message=message,
             provider=instance.provider,
             system_prompt=instance.system_prompt,
-            build=instance.build_graph,
+            orchestration=instance.orchestration,
             tools=instance.tools,
             memory=memory,
             messages=messages,
@@ -297,9 +257,7 @@ class ChatService:
             project_id=pid,
             project_dir=project_dir,
             gate=gate,
-            case_env=instance.case_env,
             usage=instance.usage,
-            stream_kind=instance.stream_kind,
         )
 
     def _persist(
@@ -358,17 +316,12 @@ class ChatService:
         """
         control = control or RunControl()
         thread_id = run_id or new_thread_id()
-        if prepared.stream_kind == "create_agent":
-            events = stream_create_agent_graph(
-                prepared.build, prepared.provider, prepared.tools, prepared.messages,
-                control=control, thread_id=thread_id, usage=prepared.usage,
-            )
-        else:
-            events = stream_graph(
-                prepared.build, prepared.provider, prepared.tools, prepared.messages,
-                control=control, thread_id=thread_id, gate=prepared.gate,
-                case_env=prepared.case_env,
-            )
+        # 编排随智能体走：走它自己包里那套编排层，这里不再按智能体分叉
+        events = prepared.orchestration.stream(
+            prepared.provider, prepared.tools, prepared.messages,
+            control=control, thread_id=thread_id, gate=prepared.gate,
+            usage=prepared.usage,
+        )
         return self._fold_turn(events, prepared, control, thread_id)
 
     def _fold_turn(
@@ -393,8 +346,13 @@ class ChatService:
                     outcome = event
                     continue
                 if kind == "wait":
-                    waiting.append({k: event[k] for k in _WAIT_KEYS})
-                elif kind == "step" and event.get("subagent") is None:
+                    # 授权卡是六键，问答卡是 kind + 三键：形状位跟着一起存，回显时才能分派卡片。
+                    # 判别只看载荷自身（与折流同一个 is_ask），服务层不认哪条链路发的。
+                    if _is_ask(event):
+                        waiting.append({"kind": _ASK, **{k: event[k] for k in _ASK_KEYS}})
+                    else:
+                        waiting.append({k: event[k] for k in _WAIT_KEYS})
+                elif kind == "step":
                     steps.append({k: event[k] for k in _STEP_KEYS})
                 elif kind == "delta":
                     r = int(event["round"])
@@ -443,7 +401,7 @@ class ChatService:
             control.cancel()
             try:
                 for event in events:      # 无人消费也要跑到停笔点，只为拿到 finish
-                    if event["type"] == "step" and event.get("subagent") is None:
+                    if event["type"] == "step":
                         steps.append({k: event[k] for k in _STEP_KEYS})
                     elif event["type"] == "finish":
                         outcome = event
@@ -511,11 +469,12 @@ class ChatService:
             # 决策要在续跑真开跑时才落 consumed：请求死在首帧之前的话，提前烧掉会让下一条
             # 决策喂进上一条的中断位——langgraph 的续跑值按位置匹配（实测），错一位就串味。
             taken = self.pending.take_resume(run_id)
-            yield from stream_graph(
-                prepared.build, prepared.provider, prepared.tools, prepared.messages,
+            yield from prepared.orchestration.stream(
+                prepared.provider, prepared.tools, prepared.messages,
                 control=control, thread_id=entry.thread_id, gate=prepared.gate,
-                case_env=prepared.case_env,
-                resume={"decision": taken["decision"], "remember": taken["remember"]},
+                # answers 只对问答卡有用；授权路径拿着它无影响（gate 只读 decision/remember）
+                resume={"decision": taken["decision"], "remember": taken["remember"],
+                        "answers": taken.get("answers") or {}},
             )
 
         return prepared.session_id, self._fold_turn(
@@ -524,6 +483,10 @@ class ChatService:
     def approve(self, run_id: str, call_id: str, decision: str, remember: bool) -> None:
         """只登记决策：续跑由 resume_stream 触发（批准与续跑分开，双弹层与重复提交才好收敛）。"""
         self.pending.answer(run_id, call_id, decision, remember)
+
+    def answer(self, run_id: str, call_id: str, answers: dict[str, str]) -> None:
+        """问答卡的作答：与 approve 同路——只登记，续跑仍由 resume_stream 触发。"""
+        self.pending.answer_text(run_id, call_id, answers)
 
     def cancel_pending(self, run_id: str) -> bool:
         """待批期间的停止（裁定 10 第二条）：原子摘除 → 以已投递前缀落 stopped 行 → 线程收摊。
@@ -571,7 +534,7 @@ class ChatService:
         drafts: list[dict[str, Any]] = []
         for event in self.stream_turn(prepared):
             kind = event["type"]
-            if kind == "step" and event.get("subagent") is None:
+            if kind == "step":
                 steps.append({k: event[k] for k in _STEP_KEYS})
             elif kind == "draft":
                 drafts.append(event["draft"])
@@ -579,8 +542,9 @@ class ChatService:
                 reply = event["reply"]
                 sid = event["session_id"]
                 title = event["title"]
-        # trace 与迁移前逐字同序：services/context/orchestration/adapters → tool:* → memory → storage
-        trace = ["services", "context", "orchestration", "adapters"]
+        # trace 与迁移前逐字同序：services/context/agents/adapters → tool:* → memory → storage
+        # 第三项随层改名：编排已归属各自的智能体，不再是与智能体并列的一层
+        trace = ["services", "context", "agents", "adapters"]
         trace += [f"tool:{s['tool']}" for s in steps]
         trace += ["memory", "storage"]
         return {

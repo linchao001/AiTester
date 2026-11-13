@@ -1,8 +1,9 @@
 import { useEffect, useRef } from "react";
 import type { AuthDecision, ChatMessage, ChatStep, PendingRunInfo } from "../../api/client";
-import { isWaiting, liveText, type PendingCall, type StreamingState, type SubAgentRun } from "./streamState";
+import { isWaiting, liveText, type PendingCall, type StreamingState } from "./streamState";
 import { fmtTime } from "./utils";
 import AuthCard from "./AuthCard";
+import AskCard from "./AskCard";
 import { mdRender } from "../kb/utils";
 
 // 原型 :1316-1319 同形：label 显示在 chip 上、prompt 填进输入框
@@ -22,6 +23,7 @@ interface Props {
   pending: PendingRunInfo[];      // 待批的回合（R12：一条一个 agent 气泡，排在历史之后、live 之前）
   resumeBusy: boolean;            // 有一条续跑在途：所有卡的按钮一起锁，防双提交
   onDecide: (runId: string, callId: string, decision: AuthDecision, remember: boolean) => void;
+  onAnswer: (runId: string, callId: string, answers: Record<string, string>) => void;
   onStopPending: (run: PendingRunInfo) => void;
   onCopy: (text: string) => void;
   onChip: (text: string) => void;   // 原型 :1322-1324：chip 只填输入框，绝不自动发送
@@ -59,28 +61,6 @@ function Steps({ steps, pending }: { steps: ChatStep[]; pending?: PendingCall[] 
       <summary>🔧 执行过程</summary>
       <StepRows steps={steps} pending={pending} />
     </details>
-  );
-}
-
-/** 子卡状态短语（R9）：运行中转圈、收口报数、失败不粉饰。 */
-function subStatus(s: SubAgentRun): string {
-  if (s.status === "running") return "进行中…";
-  const seconds = ((s.elapsedMs ?? 0) / 1000).toFixed(1);
-  return s.status === "done" ? `✓ 完成 · ${s.tools} 次工具调用 · ${seconds}s` : "✕ 未完成";
-}
-
-function SubCards({ subs }: { subs: SubAgentRun[] }) {
-  if (!subs.length) return null;
-  return (
-    <>
-      {subs.map((s) => (
-        // 恒 open：子卡是「正在被派发」的现场，收合交给用户自己点（details 原生行为）
-        <details className="thinking" open key={s.callId}>
-          <summary>🤖 {s.title} · {subStatus(s)}</summary>
-          <StepRows steps={s.steps} pending={s.pending} />
-        </details>
-      ))}
-    </>
   );
 }
 
@@ -133,7 +113,7 @@ export default function MessageList(p: Props) {
           </div>
         ))}
       {/* 待批的回合（R12）：正文与过程行取 pending 表那份内存（裁定 8 的前缀），
-          「⏳ 等待授权」挂在 meta 行——spec 说的「live 气泡保留」在这里由 pending 气泡接手，
+          「等待授权」挂在 meta 行——spec 说的「live 气泡保留」在这里由 pending 气泡接手，
           因为挂起收尾时 live 已让位，同一条画两次是第二套真相 */}
       {p.pending.map((run) => (
         <div className="msg agent" key={run.run_id}>
@@ -142,17 +122,25 @@ export default function MessageList(p: Props) {
           {run.prefix
             ? <div className="body md-preview" dangerouslySetInnerHTML={{ __html: mdRender(run.prefix) }} />
             : null}
-          {/* 先痕迹后待答：decided 按队列序就是「已经批过的在上面」，与逐条批的时间线一致 */}
+          {/* 先痕迹后待答：decided 按队列序就是「已经批过的在上面」，与逐条批的时间线一致。
+              两种卡共用一条通道，按 kind 分派——已答项的按钮一律哑掉，只留痕迹（R14）。 */}
           {run.decided.map((d) => (
-            <AuthCard key={d.call_id} ask={d} decided={d.decision} queued={false} busy
-              onDecide={() => undefined} />
+            d.kind === "ask"
+              ? <AskCard key={d.call_id} ask={d} decided={d.decision} queued={false} busy
+                onAnswer={() => undefined} />
+              : <AuthCard key={d.call_id} ask={d} decided={d.decision} queued={false} busy
+                onDecide={() => undefined} />
           ))}
           {run.waiting.map((c, i) => (
-            <AuthCard key={c.call_id} ask={c} decided={null} queued={i > 0} busy={p.resumeBusy}
-              onDecide={(d, remember) => p.onDecide(run.run_id, c.call_id, d, remember)} />
+            c.kind === "ask"
+              ? <AskCard key={c.call_id} ask={c} decided={null} queued={i > 0} busy={p.resumeBusy}
+                onAnswer={(answers) => p.onAnswer(run.run_id, c.call_id, answers)} />
+              : <AuthCard key={c.call_id} ask={c} decided={null} queued={i > 0} busy={p.resumeBusy}
+                onDecide={(d, remember) => p.onDecide(run.run_id, c.call_id, d, remember)} />
           ))}
           <div className="meta">
-            ⏳ 等待授权
+            {/* 只看队头：逐条答的语义下，能动手的永远是第一张，标签跟着它说 */}
+            {run.waiting[0]?.kind === "ask" ? "⏳ 等待作答" : "⏳ 等待授权"}
             <span className="copy" title="停止这条回答：已生成的部分留在会话里"
               onClick={() => p.onStopPending(run)}>■ 停止</span>
           </div>
@@ -171,7 +159,6 @@ export default function MessageList(p: Props) {
         <div className="msg agent">
           <div className="who"><span className="avatar">Ai</span>AiTester</div>
           <Steps steps={p.live.steps} pending={p.live.pending} />
-          <SubCards subs={p.live.subs} />
           <div className="body md-preview"
             dangerouslySetInnerHTML={{ __html: mdRender(liveText(p.live)) }} />
           {/* 光标独立成行：mdRender 出的是块级元素，塞进同一段落会被浏览器的

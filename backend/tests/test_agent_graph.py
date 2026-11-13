@@ -14,13 +14,12 @@ from aitester.adapters.llm import MockProvider
 from aitester.adapters.tools import build_default_registry
 from aitester.adapters.tools.file_tools.observation import FileObservationStore
 from aitester.agents import AGENT_CATALOG
-from aitester.orchestration import (
-    GRAPH_BUILDERS,
+from aitester.agents.case_design import (
+    CASE_DESIGN_ORCHESTRATION,
     build_agent_graph,
-    get_graph_builder,
-    run_agent,
-    run_graph,
 )
+from aitester.kernel import run_graph
+from aitester.services.agent_runtime import orchestration_for
 
 
 class ScriptedProvider(ChunkedStreamMixin):
@@ -63,7 +62,8 @@ def test_agent_loop_executes_tool_and_replies(tmp_path: Path) -> None:
         ),
         AIMessage(content="文件已写入"),
     ]
-    result = run_agent(
+    result = run_graph(
+        build_agent_graph,
         ScriptedProvider(script), _tools(tmp_path), [HumanMessage(content="写文件")]
     )
     assert result["reply"] == "文件已写入"
@@ -88,7 +88,8 @@ def test_agent_loop_surfaces_tool_errors(tmp_path: Path) -> None:
         ),
         AIMessage(content="文件不存在，无法读取"),
     ]
-    result = run_agent(
+    result = run_graph(
+        build_agent_graph,
         ScriptedProvider(script), _tools(tmp_path), [HumanMessage(content="读文件")]
     )
     assert result["reply"] == "文件不存在，无法读取"
@@ -110,7 +111,8 @@ def test_agent_loop_surfaces_shell_guard_error(tmp_path: Path) -> None:
         ),
         AIMessage(content="该命令会杀掉后端，已放弃"),
     ]
-    result = run_agent(
+    result = run_graph(
+        build_agent_graph,
         ScriptedProvider(script), _tools(tmp_path), [HumanMessage(content="清理进程")]
     )
     assert result["reply"] == "该命令会杀掉后端，已放弃"
@@ -134,7 +136,8 @@ def test_agent_loop_executes_grep_search(tmp_path: Path) -> None:
         ),
         AIMessage(content="找到一处 P0 标记"),
     ]
-    result = run_agent(
+    result = run_graph(
+        build_agent_graph,
         ScriptedProvider(script), _tools(tmp_path), [HumanMessage(content="找 P0")]
     )
     assert result["reply"] == "找到一处 P0 标记"
@@ -169,7 +172,8 @@ def test_agent_loop_multiple_tool_rounds(tmp_path: Path) -> None:
         ),
         AIMessage(content="两步完成"),
     ]
-    result = run_agent(
+    result = run_graph(
+        build_agent_graph,
         ScriptedProvider(script), _tools(tmp_path), [HumanMessage(content="写并改")]
     )
     assert result["reply"] == "两步完成"
@@ -178,19 +182,21 @@ def test_agent_loop_multiple_tool_rounds(tmp_path: Path) -> None:
     assert names == ["write", "edit"]
 
 
-def test_registry_resolves_react_to_build_agent_graph() -> None:
-    assert get_graph_builder("react") is build_agent_graph
+def test_case_design_binds_its_own_orchestration() -> None:
+    assert CASE_DESIGN_ORCHESTRATION.build is build_agent_graph
 
 
-def test_registry_rejects_unregistered_builder_name() -> None:
+def test_unknown_agent_has_no_orchestration() -> None:
     with pytest.raises(ValueError) as exc_info:
-        get_graph_builder("plan_execute")
-    assert "未注册" in str(exc_info.value)
+        orchestration_for("plan_execute")
+    assert "未绑定编排" in str(exc_info.value)
 
 
-def test_every_catalog_agent_has_a_registered_builder() -> None:
+def test_every_catalog_agent_brings_its_own_orchestration() -> None:
     for spec in AGENT_CATALOG:
-        assert GRAPH_BUILDERS[spec.graph_builder] is get_graph_builder(spec.graph_builder)
+        orchestration = orchestration_for(spec.id)
+        assert callable(orchestration.build)
+        assert callable(orchestration.stream)
 
 
 def test_graph_without_tools_answers_in_single_node() -> None:
@@ -199,7 +205,7 @@ def test_graph_without_tools_answers_in_single_node() -> None:
     assert result["tool_traces"] == []
 
 
-def test_run_graph_on_react_matches_run_agent(tmp_path: Path) -> None:
+def test_run_graph_on_react_loops_through_tools(tmp_path: Path) -> None:
     def script() -> list[AIMessage]:
         return [
             AIMessage(
@@ -217,15 +223,14 @@ def test_run_graph_on_react_matches_run_agent(tmp_path: Path) -> None:
         ]
 
     tools = _tools(tmp_path)
-    by_helper = run_agent(ScriptedProvider(script()), tools, [HumanMessage(content="写")])
-    by_graph = run_graph(
-        get_graph_builder("react"),
+    result = run_graph(
+        build_agent_graph,
         ScriptedProvider(script()),
         tools,
         [HumanMessage(content="写")],
     )
-    assert by_graph["reply"] == by_helper["reply"] == "已写入"
-    assert [t["tool"] for t in by_graph["tool_traces"]] == ["write"]
+    assert result["reply"] == "已写入"
+    assert [t["tool"] for t in result["tool_traces"]] == ["write"]
 
 
 def test_run_graph_collects_kb_drafts(tmp_path):
@@ -238,7 +243,8 @@ def test_run_graph_collects_kb_drafts(tmp_path):
             "id": "c1", "type": "tool_call"}]),
         AIMessage(content="草案已生成，请点确认"),
     ]
-    result = run_agent(ScriptedProvider(script), tools, [HumanMessage(content="记一笔")])
+    result = run_graph(
+        build_agent_graph, ScriptedProvider(script), tools, [HumanMessage(content="记一笔")])
     assert result["drafts"][0]["title"] == "N"
     assert result["drafts"][0]["op"] == "create"
     assert result["drafts"][0]["path"] == "business/wiki/n.md"

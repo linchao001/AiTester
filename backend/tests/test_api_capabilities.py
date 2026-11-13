@@ -26,19 +26,18 @@ def test_capabilities_seed_view(tmp_path: Path) -> None:
         "edit",
         "grep_search",
         "glob_search",
+        "read_html",
+        "ocr",
         "pwsh",
         "bash",
         "web_search",
         "knowledge_search",
         "save_to_knowledge",
-        "task",
     ]
     assert [a["id"] for a in body["agents"]] == ["case_design"]
-    assert [s["id"] for s in body["subagents"]] == [
-        "general-purpose", "case_review", "case_review_blind"]
     agent = body["agents"][0]
     assert agent["name"] == "用例设计智能体"
-    assert "## 职责" in agent["prompt"]
+    assert agent["prompt"].startswith("你是「用例设计智能体」")   # 只做自我介绍，细则在子图规程
     assert agent["prompt"] == find_agent("case_design").prompt
     assert agent["default_uid"] == "" and agent["effective_uid"] == ""
     assert agent["tool_ids"] == [
@@ -47,9 +46,10 @@ def test_capabilities_seed_view(tmp_path: Path) -> None:
         "edit",
         "grep_search",
         "glob_search",
+        "read_html",
+        "ocr",
         "web_search",
         "knowledge_search",
-        "task",
     ]
 
 
@@ -111,9 +111,10 @@ def test_disabled_model_falls_back_in_view_without_touching_storage(tmp_path: Pa
         "edit",
         "grep_search",
         "glob_search",
+        "read_html",
+        "ocr",
         "web_search",
         "knowledge_search",
-        "task",
     ]
 
 

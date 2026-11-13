@@ -6,8 +6,8 @@ from typing import Iterator
 
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 
-from aitester.orchestration import build_agent_graph, run_graph, stream_graph
-from aitester.orchestration.run_control import RunControl
+from aitester.agents.case_design import build_agent_graph
+from aitester.kernel import RunControl, run_graph, stream_graph
 from streaming_fakes import CancelAfterProvider, ChunkedStreamMixin, local_tools
 from aitester.adapters.llm import MockProvider
 
