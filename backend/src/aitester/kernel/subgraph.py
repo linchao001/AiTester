@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
@@ -30,19 +30,30 @@ from aitester.kernel.state import StageState
 
 # 调度器：父状态 → 下一个子图名；空串/None = 本轮结束。
 StagePlanner = Callable[[StageState], str | None]
-# 中枢节点名（识别宿主形状用）住在编排层：那边要先认出形状才能开 subgraphs 流。
+# 宿主转交子图正文时打的标记：只有带这个标记的 assistant 消息才算公共区内容。
+# 子图内部塞进 messages 的 assistant 正文一律视为私有流水——宿主无法「猜」它是不是
+# 内部中间话，所以判据必须是「谁放的」而不是「长什么样」。
+HANDOFF_KEY = "aitester_stage_handoff"
+
+
+def _is_handoff(message: Any) -> bool:
+    return bool((getattr(message, "additional_kwargs", None) or {}).get(HANDOFF_KEY))
 
 
 @dataclass(frozen=True)
 class ContextPolicy:
     """一条子图声明的上下文装配策略。
 
-    目前只表达「本子图自己的规程」：react 子图用它生成每次模型调用的 system 视图，
-    自定义工作流子图（如 clarify）把它交给自己的模型调用。历史裁剪这类策略要加时
-    也加在这里，不要另起一层平行结构。
+    `system` 表达「本子图自己的规程」：react 子图用它生成每次模型调用的 system 视图，
+    自定义工作流子图（如 clarify）把它交给自己的模型调用。
+
+    `crossing_keys` 是本子图**允许跨边界进父状态**的键，默认只放 `reply`。
+    子图内部的消息流水（含 ToolMessage 与中间话）一律由宿主在边界裁掉——
+    隔离因此是声明出来的契约，而不是每个新子图都要记得手写 `RemoveMessage`。
     """
 
     system: str = ""
+    crossing_keys: tuple[str, ...] = ("reply",)
 
 
 @dataclass(frozen=True)
@@ -123,14 +134,42 @@ def build_stage_graph(
 
     plan = planner or hint_planner(registry)
 
+    def _crop_removals(messages: list[Any], stage_name: str) -> list[Any]:
+        """算出该子图带进来的「必须删掉」的消息，返回 RemoveMessage 列表。
+
+        子图内部的消息流水（ToolMessage、中间话、空占位）一律不进公共区——这是隔离的
+        **唯一**落点。放在宿主而不是各子图里，是因为「每个新子图都记得清空」是不可靠的
+        约定：漏写一次就把内部流水泄漏给下一个子图，而这种 bug 不报错，只悄悄污染上下文。
+
+        保留口径（判据是「谁放的」，不是「长什么样」）：
+        - 用户消息（HumanMessage）永远保留——它是公共区的输入；
+        - assistant 消息只保留宿主自己转交过的那条（带 `HANDOFF_KEY` 标记）。
+          子图往 messages 里塞的正文一律算私有流水，哪怕它看起来像正文。
+        """
+        removals: list[Any] = []
+        for message in messages:
+            if isinstance(message, HumanMessage) or _is_handoff(message):
+                continue
+            if getattr(message, "id", None):
+                removals.append(RemoveMessage(id=message.id))
+        return removals
+
     def plan_node(state: StageState) -> dict[str, Any]:
         messages = list(state.get("messages") or [])
         updates: dict[str, Any] = {"next_hint": "", "stage_started": True}
-        # 刚跑完一条子图：它交回的正文转成公共区的一条 assistant 消息。
-        # 即使为空也要转——尾条类型是监督者判断「新回合还是接力」的依据。
+        # 刚跑完一条子图：先按契约裁掉它的私有流水，再把交回的正文转成公共区的一条消息。
+        # 即使正文为空也要转——尾条类型是监督者判断「新回合还是接力」的依据。
         if state.get("stage_target"):
-            messages = [*messages, AIMessage(content=str(state.get("reply") or ""))]
-            updates["messages"] = [messages[-1]]
+            removals = _crop_removals(messages, str(state.get("stage_target") or ""))
+            handed_back = AIMessage(
+                content=str(state.get("reply") or ""),
+                additional_kwargs={HANDOFF_KEY: True},
+            )
+            updates["messages"] = [*removals, handed_back]
+            messages = [m for m in messages
+                        if not any(getattr(r, "id", None) == getattr(m, "id", None)
+                                   for r in removals)]
+            messages = [*messages, handed_back]
             updates["reply"] = ""
         if messages and isinstance(messages[-1], HumanMessage):
             # 新回合入口：把用户这句话投给需要纯文本输入的子图。

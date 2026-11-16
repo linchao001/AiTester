@@ -47,6 +47,7 @@ from langchain_core.messages import (
     AIMessage,
     BaseMessage,
     HumanMessage,
+    RemoveMessage,
     SystemMessage,
     ToolMessage,
 )
@@ -162,6 +163,8 @@ class ClarifyState(TypedDict, total=False):
     """
 
     messages: Annotated[list[BaseMessage], add_messages]
+    request: str           # 父图投喂的本轮用户输入（只读）
+    reply: str             # 交给父图的正文出口
     prd_path: str          # 需求原文的绝对路径（找不到为空）
     prd_name: str          # 交付目录名（需求文档名）
     prd_text: str          # 需求原文（直读全量，不经过 read 工具的行号前缀与截断；永不改写）
@@ -186,6 +189,19 @@ class ClarifyState(TypedDict, total=False):
     seen: list[str]                  # 历轮问过的问题（字面兜底去重）
     doc: str                         # compose 产出的正文
     write_call_id: str               # write 调用的 id（没发起写盘为空）
+
+
+class ClarifyInput(TypedDict, total=False):
+    """输入端口：父图只投喂本轮用户这句话，不共享公共对话。"""
+
+    request: str
+
+
+class ClarifyOutput(TypedDict, total=False):
+    """输出端口：交回最终回复；messages 只为让内部 tool 更新不被过滤，退出时清空。"""
+
+    messages: list[BaseMessage]
+    reply: str
 
 
 def _last_human(messages: list[BaseMessage]) -> str:
@@ -301,9 +317,10 @@ def _json_object(text: str, what: str) -> dict[str, Any]:
     return data
 
 
-def _ask_model(provider: LlmProvider, task: str, what: str) -> dict[str, Any]:
+def _ask_model(provider: LlmProvider, task: str, what: str,
+               system: str = CLARIFY_SYSTEM) -> dict[str, Any]:
     reply = provider.invoke_messages(
-        [SystemMessage(content=CLARIFY_SYSTEM), HumanMessage(content=task)]
+        [SystemMessage(content=system), HumanMessage(content=task)]
     )
     return _json_object(_text_of(reply), what)
 
@@ -436,14 +453,15 @@ def _prototype_lines(data: dict[str, Any]) -> str:
     return f"{header}\n\n" + "\n\n".join(blocks)
 
 
-def _summarize_prototypes(provider: LlmProvider, materials: str) -> str:
+def _summarize_prototypes(provider: LlmProvider, materials: str,
+                          system: str = CLARIFY_SYSTEM) -> str:
     """原型材料 → 结构化摘要：读一次、落成产物，后续节点读它而不是原文。
 
     这一步只做「整理」不做「发明」；整理不出来就返回空串，调用方退回原文材料——
     材料是补充，不该把澄清链路带崩。
     """
     try:
-        data = _ask_model(provider, _prototype_prompt(materials), "原型理解")
+        data = _ask_model(provider, _prototype_prompt(materials), "原型理解", system)
     except Exception:
         return ""
     return _prototype_lines(data)
@@ -628,19 +646,29 @@ def _compose_prompt(state: ClarifyState, materials: str = "") -> str:
 
 
 def build_clarify_graph(
-    provider: LlmProvider, tools: list[AiTooler]
+    provider: LlmProvider, tools: list[AiTooler], *, system: str = CLARIFY_SYSTEM,
 ) -> CompiledStateGraph:
-    """澄清子图：六段分析 + 一次问答 + 一次改写 + 一次落盘（授权闸门不放松）。"""
+    """澄清子图：六段分析 + 一次问答 + 一次改写 + 一次落盘（授权闸门不放松）。
+
+    `system` 是本子图的规程，由登记表上的 `ContextPolicy` 注入；默认值只在直调时兜底。
+    """
     names = _tool_names(tools)
     can_read = "read" in names
     can_write = "write" in names
     can_search = "knowledge_search" in names
     cwd = _cwd_of(tools)
 
+    def ask_json(task: str, what: str) -> dict[str, Any]:
+        """本子图的模型调用：规程与任务分开拼，不把历轮对话塞进提示词。"""
+        return _ask_model(provider, task, what, system)
+
     def probe(state: ClarifyState) -> dict[str, Any]:
         """一轮的起点：定原文、定交付路径，并把上一轮的私有键全部清零。"""
-        messages = list(state.get("messages") or [])
-        question = _last_human(messages)
+        # 私有流水每回合从公共区投喂的这句话重建：同线程再跑一轮也不继承上一轮的中间消息。
+        previous = list(state.get("messages") or [])
+        question = (str(state.get("request") or "").strip()
+                    or _last_human(previous))
+        messages = [HumanMessage(content=question)] if question else []
         found = _find_prd(cwd, question)
         if found is not None:
             prd_path = str(found)
@@ -656,9 +684,12 @@ def build_clarify_graph(
         # （材料读不出来也只是空串，不把整条澄清链路带崩）。
         materials = read_materials(found, cwd, text) if text.strip() else Materials()
         # 原型材料顺手整理成摘要：这一步也只在用户回合跑一次，逐轮复用。
-        summary = (_summarize_prototypes(provider, materials.prototype)
+        summary = (_summarize_prototypes(provider, materials.prototype, system)
                    if materials.prototype else "")
+        clear = [RemoveMessage(id=m.id) for m in previous]
         reset: dict[str, Any] = {
+            "request": question,
+            "messages": [*clear, *messages],
             "prd_path": prd_path,
             "prd_name": prd_name,
             "prd_text": text,
@@ -699,14 +730,13 @@ def build_clarify_graph(
                               "args": {"file_path": out_path}})
         if calls:
             _emit_calls(calls, round_no(messages))
-            reset["messages"] = [AIMessage(content="", tool_calls=calls)]
+            reset["messages"] = [*clear, *messages, AIMessage(content="", tool_calls=calls)]
         return reset
 
     def keywords(state: ClarifyState) -> dict[str, Any]:
         """业务关键词：只挑词，不让模型顺便推理。底稿换了就重新挑一遍。"""
         base_text = str(state.get("base_text") or "")
-        data = _ask_model(provider, _keywords_prompt(base_text, _materials_of(state)),
-                          "业务关键词分析")
+        data = ask_json(_keywords_prompt(base_text, _materials_of(state)), "业务关键词分析")
         words: list[str] = []
         for item in data.get("keywords") or []:
             word = str(item).strip()
@@ -742,8 +772,7 @@ def build_clarify_graph(
 
     def structure(state: ClarifyState) -> dict[str, Any]:
         """结构化解析：把底稿拆成要素清单，每条留下依据（可回溯，不靠印象）。"""
-        data = _ask_model(
-            provider,
+        data = ask_json(
             _structure_prompt(str(state.get("base_text") or ""),
                               str(state.get("recall") or ""), _materials_of(state)),
             "需求结构化解析",
@@ -767,8 +796,7 @@ def build_clarify_graph(
     def gaps(state: ClarifyState) -> dict[str, Any]:
         """模糊点：多维度全域扫描，每条带维度、级别与能直接写进正文的默认结论。"""
         messages = list(state.get("messages") or [])
-        data = _ask_model(
-            provider,
+        data = ask_json(
             _gaps_prompt(str(state.get("base_text") or ""),
                          _listing(list(state.get("structured") or [])),
                          str(state.get("recall") or ""),
@@ -827,8 +855,7 @@ def build_clarify_graph(
         gap_list = [gap for gap in state.get("gaps") or []
                     if gap["level"] in _GAP_ASK_LEVELS]
         knowledge = _knowledge(_results(messages, state.get("lookup_calls") or {}))
-        data = _ask_model(
-            provider,
+        data = ask_json(
             _triage_prompt(str(state.get("base_text") or ""),
                            str(state.get("recall") or ""), knowledge, gap_list,
                            _materials_of(state)),
@@ -883,7 +910,7 @@ def build_clarify_graph(
         """改写：只产出正文，走流式通道边写边下发；取消即在下一个检查点停笔。"""
         reply = stream_round(
             provider,
-            [SystemMessage(content=CLARIFY_SYSTEM),
+            [SystemMessage(content=system),
              HumanMessage(content=_compose_prompt(state, _materials_of(state)))],
             round_no(state.get("messages") or []),
             control_of(config),
@@ -956,7 +983,12 @@ def build_clarify_graph(
         # 手写 turn 而不是借 stream_round：这一条只补尾注，正文已经在 compose 发过 delta。
         get_stream_writer()({"type": "turn", "round": round_no(messages),
                              "text": reply, "stopped": False, "tool_calls": []})
-        return {"messages": [AIMessage(content=reply)], "phase": "done"}
+        # 私有流水的清理由宿主在边界统一做（build_stage_graph 的 _crop_removals）：
+        # 子图只负责把正文交到 reply，不再各自 RemoveMessage。
+        return {
+            "reply": reply,
+            "phase": "done",
+        }
 
     tool_node = ToolNode(tools, handle_tool_errors=tool_error_message) if tools else None
 
@@ -1007,7 +1039,9 @@ def build_clarify_graph(
                     if gap["level"] in _GAP_ASK_LEVELS]
         return "iterate" if blocking and rounds < _MAX_ROUNDS else "write_plan"
 
-    graph = StateGraph(ClarifyState)
+    graph = StateGraph(
+        ClarifyState, input_schema=ClarifyInput, output_schema=ClarifyOutput,
+    )
     graph.add_node("probe", probe)
     graph.add_node("gate", make_gate_node(gate_of, plan_items))
     graph.add_node("tools", run_tools)

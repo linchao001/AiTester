@@ -12,7 +12,6 @@ from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
     BaseMessage,
-    RemoveMessage,
     SystemMessage,
 )
 from langchain_core.runnables import RunnableConfig
@@ -116,8 +115,13 @@ def build_react_graph(
         return [SystemMessage(content=system_prompt), *messages]
 
     def exit_node(state: AgentState) -> dict[str, list]:
-        """退出前清空私有流水：父图只会收到空 messages，正文走 reply。"""
-        return {"messages": [RemoveMessage(id=m.id) for m in state["messages"]]}
+        """退出前的收尾位。
+
+        私有流水的清理由宿主在边界统一做（`build_stage_graph` 的 `_crop_removals`），
+        子图不再各自 `RemoveMessage`——那样每加一条子图都要记得写一遍，漏写就泄漏。
+        单图路径没有宿主，此时私有消息本来就只活在这一次执行里，留空即可。
+        """
+        return {"messages": []}
 
     if not tools:
         def answer_node(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
