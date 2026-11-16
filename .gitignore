@@ -25,3 +25,5 @@ backend/cases/
 
 # Qoder 本地规则（作为系统提示词注入，仅本地生效，不入库）
 .qoder/rules/
+.commandcode
+.codegraph

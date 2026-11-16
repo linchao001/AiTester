@@ -118,12 +118,12 @@ def test_messages_skips_rows_missing_agent_or_session_id(tmp_path) -> None:
     path = tmp_path / "sessions" / f"{sid}.jsonl"
     legacy_ts = 1_700_000_000_000
     path.write_text(
-        json.dumps({"role": "user", "content": "old", "ts": 1, "steps": None, "stopped": False, "context": None})
+        json.dumps({"role": "user", "content": "old", "ts": 1, "steps": None, "stopped": False})
         + "\n"
         + json.dumps({
             "agent_id": "case_design", "session_id": sid,
             "role": "user", "content": "new", "ts": legacy_ts,
-            "steps": None, "stopped": False, "context": None,
+            "steps": None, "stopped": False,
         })
         + "\n",
         encoding="utf-8",

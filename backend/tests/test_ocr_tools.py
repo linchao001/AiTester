@@ -15,7 +15,6 @@ from langchain_core.tools import ToolException
 
 from aitester.adapters.tools import OcrTool, build_default_registry
 from aitester.adapters.tools.ocr_tools import ocr as ocr_module
-from aitester.context.usage import ContextUsage
 
 
 @pytest.fixture
@@ -146,9 +145,7 @@ def test_reports_when_engine_missing(registry, tmp_path: Path, monkeypatch) -> N
 # ---------- 接线 ----------
 
 
-def test_registry_registers_ocr_with_shared_ledger() -> None:
-    usage = ContextUsage(window=1000)
-    tool = build_default_registry(usage=usage).get("ocr")
+def test_registry_registers_ocr() -> None:
+    tool = build_default_registry().get("ocr")
     assert isinstance(tool, OcrTool)
     assert tool.tool_id() == "ocr"
-    assert tool.usage is usage

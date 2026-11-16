@@ -13,7 +13,6 @@ from langchain_core.messages import ToolMessage
 from langchain_core.tools import ToolException
 
 from aitester.adapters.tools import ReadHtmlTool, build_default_registry
-from aitester.context.usage import ContextUsage
 
 
 @pytest.fixture
@@ -107,9 +106,7 @@ def test_html_reader_does_not_require_the_ocr_engine(registry, tmp_path: Path) -
     assert "只有文字" in msg.content
 
 
-def test_registry_registers_read_html_with_shared_ledger(tmp_path: Path) -> None:
-    usage = ContextUsage(window=1000)
-    tool = build_default_registry(cwd=str(tmp_path), usage=usage).get("read_html")
+def test_registry_registers_read_html(tmp_path: Path) -> None:
+    tool = build_default_registry(cwd=str(tmp_path)).get("read_html")
     assert isinstance(tool, ReadHtmlTool)
     assert tool.tool_id() == "read_html"
-    assert tool.usage is usage

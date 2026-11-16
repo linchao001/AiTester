@@ -1,5 +1,4 @@
-"""create_agent 折流：产出与 stream_graph 同一套事件词表（delta/call/step/draft/finish），
-并在本条流里补齐计量（create_agent 绕过 MeteredProvider，用量须在这里落账）。
+"""create_agent 折流：产出与 stream_graph 同一套事件词表（delta/call/step/draft/finish）。
 
 真模型给的是增量 tool_call_chunks；剧本给已解析 tool_calls，用 chunks_from 挂末块即可
 （与 streaming_fakes 同口径，P8 实测累加后 merged.tool_calls 就是这份清单）。
@@ -13,7 +12,6 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 
-from aitester.context.usage import ACTUAL, ESTIMATED, ContextUsage
 from aitester.agents.kb_assistant import make_create_agent_builder, stream_create_agent_graph
 from aitester.kernel import RunControl
 from streaming_fakes import chunks_from, local_tools
@@ -66,10 +64,10 @@ class _ScriptProvider:
         return self._model
 
 
-def _collect(model: BaseChatModel, tools: list, messages: list, control=None, usage=None):
+def _collect(model: BaseChatModel, tools: list, messages: list, control=None):
     return list(stream_create_agent_graph(
         make_create_agent_builder(), _ScriptProvider(model), tools, messages,
-        control=control, usage=usage))
+        control=control))
 
 
 def _events(events: list[dict], kind: str) -> list[dict]:
@@ -171,25 +169,3 @@ def test_control_cancel_breaks_stream_and_marks_stopped(tmp_path: Path) -> None:
     assert len(events) == 1
 
 
-def test_metering_falls_in_this_stream(tmp_path: Path) -> None:
-    """create_agent 绕过 MeteredProvider：用量须在本条流里 note_request + note_response。"""
-    usage = ContextUsage(window=8000)
-
-    class _UsageModel(_ScriptChatModel):
-        def _stream(self, messages, stop=None, run_manager=None, **kwargs):
-            yield ChatGenerationChunk(message=AIMessageChunk(
-                content="答案",
-                usage_metadata={"input_tokens": 111, "output_tokens": 22, "total_tokens": 133}))
-
-    _collect(_UsageModel([AIMessage(content="答案")]), [], [HumanMessage(content="问")], usage=usage)
-    assert usage.rounds == 1                        # note_request 恰好一次
-    assert usage.spent_input == 111 and usage.spent_output == 22
-    assert usage.occupancy_source == ACTUAL         # 收尾块带 usage_metadata → 真值
-
-
-def test_metering_without_usage_metadata_stays_estimated() -> None:
-    usage = ContextUsage(window=8000)
-    _collect(_ScriptChatModel([AIMessage(content="答复")]), [],
-             [HumanMessage(content="问")], usage=usage)
-    assert usage.rounds == 1
-    assert usage.occupancy_source == ESTIMATED      # 假模型无 usage_metadata：不谎报真值

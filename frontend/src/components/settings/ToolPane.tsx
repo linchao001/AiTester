@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { useRef, useState, type MouseEvent } from "react";
 import { putToolEnabled, type CapabilityResponse, type ToolInfo } from "../../api/client";
 
 interface ToolPaneProps {
@@ -7,41 +7,58 @@ interface ToolPaneProps {
   onAction: (action: () => Promise<CapabilityResponse>) => void;
 }
 
-function ToolRow({
+interface HoverInfo {
+  text: string;
+  top: number;
+  left: number;
+  width: number;
+  above: boolean;
+}
+
+/** line-clamp 下各浏览器 scrollHeight 语义不一致，这里同步解除截断量一次全高再还原。 */
+function isClamped(el: HTMLElement): boolean {
+  const { display, webkitLineClamp, minHeight } = el.style;
+  const clampedHeight = el.clientHeight;
+  el.style.display = "block";
+  el.style.webkitLineClamp = "unset";
+  el.style.minHeight = "0";
+  const fullHeight = el.scrollHeight;
+  el.style.display = display;
+  el.style.webkitLineClamp = webkitLineClamp;
+  el.style.minHeight = minHeight;
+  return fullHeight > clampedHeight + 1;
+}
+
+function ToolCard({
   tool,
-  caps,
   saving,
   onToggle,
+  onHover,
+  onLeave,
 }: {
   tool: ToolInfo;
-  caps: CapabilityResponse;
   saving: boolean;
   onToggle: (tool: ToolInfo) => void;
+  onHover: (e: MouseEvent<HTMLDivElement>, tool: ToolInfo) => void;
+  onLeave: () => void;
 }) {
-  const holders = caps.agents
-    .filter((a) => a.tool_ids.includes(tool.id))
-    .map((a) => a.name.replace("智能体", ""));
-  const note = !tool.available
-    ? `不可用：${tool.unavailable_reason}`
-    : holders.length > 0
-      ? `被 ${holders.join("、")} 携带`
-      : "未被任何智能体携带";
+  const descRef = useRef<HTMLParagraphElement>(null);
+
+  function enter(e: MouseEvent<HTMLDivElement>): void {
+    const el = descRef.current;
+    if (el !== null && isClamped(el)) onHover(e, tool);
+  }
+
   return (
-    <tr className={tool.available ? undefined : "t-dis"}>
-      <td>
-        <span className="tname">
-          {tool.icon}
-          <span className="mid">{tool.label}</span>
-        </span>
-      </td>
-      <td>
-        <div className="tdesc">{tool.desc}</div>
-        <div className={tool.available ? "mnote" : "mnote warn"}>{note}</div>
-      </td>
-      <td>
-        <span className="cap-tag">{tool.os}</span>
-      </td>
-      <td>
+    <div
+      className={tool.available ? "tool-card" : "tool-card dis"}
+      onMouseEnter={enter}
+      onMouseLeave={onLeave}
+    >
+      <div className="tool-card-head">
+        <span className="tool-card-icon">{tool.icon}</span>
+        <span className="tool-card-name">{tool.label}</span>
+        <div className="spacer"></div>
         {tool.available ? (
           <span className={tool.enabled ? "t-state on" : "t-state off"}>
             {tool.enabled ? "● 已启用" : "○ 已禁用"}
@@ -51,8 +68,15 @@ function ToolRow({
             ⚠ 不可用
           </span>
         )}
-      </td>
-      <td>
+      </div>
+      <p ref={descRef} className="tool-card-desc">
+        {tool.desc}
+      </p>
+      <div className="tool-card-foot">
+        <span className="cap-tag">{tool.os}</span>
+        {!tool.available && (
+          <span className="tool-card-note warn">不可用：{tool.unavailable_reason}</span>
+        )}
         <button
           className={tool.enabled ? "mini-btn danger" : "mini-btn"}
           disabled={saving || !tool.available}
@@ -61,13 +85,14 @@ function ToolRow({
         >
           {tool.enabled ? "禁用" : "启用"}
         </button>
-      </td>
-    </tr>
+      </div>
+    </div>
   );
 }
 
 export default function ToolPane({ caps, saving, onAction }: ToolPaneProps) {
   const [tip, setTip] = useState("");
+  const [hover, setHover] = useState<HoverInfo | null>(null);
   const enabledCount = caps.tools.filter((t) => t.enabled).length;
   const unavailable = caps.tools.filter((t) => !t.available).length;
 
@@ -77,6 +102,18 @@ export default function ToolPane({ caps, saving, onAction }: ToolPaneProps) {
     if (last !== undefined && last.name === t.group) last.tools.push(t);
     else groups.push({ name: t.group, tools: [t] });
   });
+
+  function showHover(e: MouseEvent<HTMLDivElement>, tool: ToolInfo): void {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const above = rect.bottom + 140 > window.innerHeight;
+    setHover({
+      text: tool.desc,
+      top: above ? rect.top - 10 : rect.bottom + 10,
+      left: rect.left,
+      width: rect.width,
+      above,
+    });
+  }
 
   function toggle(tool: ToolInfo): void {
     if (!tool.enabled) {
@@ -96,7 +133,7 @@ export default function ToolPane({ caps, saving, onAction }: ToolPaneProps) {
   }
 
   return (
-    <div className="set-right">
+    <div className="set-right tool-page" onScroll={() => setHover(null)}>
       <div className="sec-title">
         内置工具 <span className="num">{enabledCount}/{caps.tools.length}</span>{" "}
         <span className="m-sub">
@@ -104,32 +141,39 @@ export default function ToolPane({ caps, saving, onAction }: ToolPaneProps) {
           {unavailable > 0 && `；另有 ${unavailable} 个工具在本机不可用，只能保持禁用`}
         </span>
       </div>
-      <div className="mdl-wrap">
-        <table className="mdl-table">
-          <thead>
-            <tr>
-              <th>工具</th>
-              <th>说明</th>
-              <th style={{ width: 96 }}>平台</th>
-              <th style={{ width: 88 }}>状态</th>
-              <th style={{ width: 86 }}>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {groups.map((g) => (
-              <Fragment key={g.name}>
-                <tr className="tgrp">
-                  <td colSpan={5}>🧩 {g.name}</td>
-                </tr>
-                {g.tools.map((t) => (
-                  <ToolRow key={t.id} tool={t} caps={caps} saving={saving} onToggle={toggle} />
-                ))}
-              </Fragment>
+      {groups.map((g) => (
+        <section key={g.name} className="tool-group">
+          <h3 className="tool-group-title">
+            🧩 {g.name} <span className="num">{g.tools.length}</span>
+          </h3>
+          <div className="tool-grid">
+            {g.tools.map((t) => (
+              <ToolCard
+                key={t.id}
+                tool={t}
+                saving={saving}
+                onToggle={toggle}
+                onHover={showHover}
+                onLeave={() => setHover(null)}
+              />
             ))}
-          </tbody>
-        </table>
-      </div>
+          </div>
+        </section>
+      ))}
       <div className="set-tip">{tip}</div>
+      {hover !== null && (
+        <div
+          className="tool-float"
+          style={{
+            top: hover.top,
+            left: hover.left,
+            width: Math.min(hover.width, 460),
+            transform: hover.above ? "translateY(-100%)" : undefined,
+          }}
+        >
+          {hover.text}
+        </div>
+      )}
     </div>
   );
 }

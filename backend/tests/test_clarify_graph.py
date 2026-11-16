@@ -42,14 +42,24 @@ def _graph(provider, tools):
 
 
 def _run(graph, text: str, thread_id: str = "") -> dict:
-    return graph.invoke(
-        {"messages": [HumanMessage(content=text)]},
-        {"configurable": {"thread_id": thread_id or new_thread_id()}},
-    )
+    """从输入端口投喂 request；返回值从检查点取，才能看到子图私有状态。
+
+    私有流水在退出节点会被清空，所以中途产生过的消息另外收一份到 `_seen_messages`，
+    供「到底发起了几次写调用」这类断言使用。
+    """
+    config = {"configurable": {"thread_id": thread_id or new_thread_id()}}
+    seen: list = []
+    for chunk in graph.stream({"request": text}, config, stream_mode="updates"):
+        for update in chunk.values():
+            if isinstance(update, dict):
+                seen.extend(update.get("messages") or [])
+    state = dict(graph.get_state(config).values)
+    state["_seen_messages"] = seen
+    return state
 
 
 def _reply(state: dict) -> str:
-    return str(state["messages"][-1].content)
+    return str(state.get("reply") or "")
 
 
 # ---------------------------------------------------------------- 纯函数
@@ -273,7 +283,7 @@ def test_open_gap_hangs_an_ask_card_and_resume_fills_the_default(
     config = {"configurable": {"thread_id": new_thread_id()}}
 
     chunks = list(graph.stream(
-        {"messages": [HumanMessage(content="先做需求澄清：订单关闭规则")]},
+        {"request": "先做需求澄清：订单关闭规则"},
         config, stream_mode="updates",
     ))
     hits = [chunk["__interrupt__"][0] for chunk in chunks if "__interrupt__" in chunk]
@@ -290,9 +300,10 @@ def test_open_gap_hangs_an_ask_card_and_resume_fills_the_default(
     assert [gap["level"] for gap in graph.get_state(config).values["gaps"]] == [
         "阻塞", "影响", "参考"]                     # 参考级不进问答卡
 
-    state = graph.invoke(
+    graph.invoke(
         Command(resume={"decision": "answer", "answers": {"g2": ""}}), config,
     )
+    state = graph.get_state(config).values
     assert state["round"] == 2                        # 第一轮还有阻塞/影响级 → 再扫一轮
     assert state["decisions"][1] == {
         "round": "1", "category": "角色权限", "element": "订单超时关闭",
@@ -355,7 +366,7 @@ def test_round_cap_stops_after_three_rounds_and_writes_once(tmp_path: Path) -> N
     assert len(state["decisions"]) == 2               # 翻篇的轮次才进 decisions，终轮结论留在 gaps
     assert state["gaps"][0]["level"] == "阻塞"
     assert (tmp_path / OUT.format(name="并发需求")).read_text(encoding="utf-8") == docs[2]
-    writes = [call for msg in state["messages"] if isinstance(msg, AIMessage)
+    writes = [call for msg in state["_seen_messages"] if isinstance(msg, AIMessage)
               for call in (msg.tool_calls or []) if call["name"] == "write"]
     assert len(writes) == 1                           # 中间轮只改状态，终轮才落盘
     assert "需求共澄清 3 轮。" in _reply(state)
@@ -442,7 +453,7 @@ def test_each_round_hangs_its_own_ask_card(
     text = "先做需求澄清：订单关闭规则"
 
     first = list(graph.stream(
-        {"messages": [HumanMessage(content=text)]}, config, stream_mode="updates",
+        {"request": text}, config, stream_mode="updates",
     ))
     card1 = [chunk["__interrupt__"][0].value
              for chunk in first if "__interrupt__" in chunk][0]
@@ -458,9 +469,10 @@ def test_each_round_hangs_its_own_ask_card(
     assert card2["call_id"] == f"{_ASK_CALL_ID}-r2"   # 换了轮次就换卡号
     assert card2["title"] == "需求澄清（第 2 轮）：还有 1 个问题需要你拍板"
 
-    state = graph.invoke(
+    graph.invoke(
         Command(resume={"decision": "answer", "answers": {"g1": ""}}), config,
     )
+    state = graph.get_state(config).values
     assert state["round"] == 3                        # 第二轮还有影响级 → 第三轮确认
     assert state["decisions"][:2] == [
         {"round": "1", "category": "数据口径", "element": "订单关闭",

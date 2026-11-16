@@ -18,30 +18,44 @@ from langgraph.graph.state import CompiledStateGraph
 
 from aitester.adapters.llm import LlmProvider
 from aitester.adapters.tools.base import AiTooler
-from aitester.agents.case_design.subgraphs.clarify import CLARIFY, build_clarify_graph
+from aitester.agents.case_design.subgraphs.clarify import (
+    CLARIFY,
+    CLARIFY_SYSTEM,
+    build_clarify_graph,
+)
 from aitester.agents.case_design.subgraphs.converse import (
     CONVERSE,
     build_converse_graph,
 )
 from aitester.agents.case_design.supervisor import make_supervisor
-from aitester.kernel import StageRegistry, StageSpec, build_stage_graph
+from aitester.kernel import ContextPolicy, StageRegistry, StageSpec, build_stage_graph
 
 __all__ = ["STAGES", "build_agent_graph"]
 
 # 子图登记表：增删子图只改这里。内核不认识任何具体子图，也不预设子图数量。
+# 上下文规程随子图声明：通用子图没有额外规程（规矩在智能体主提示词里），
+# 澄清子图自带一份「本轮职责」。
+_CONVERSE_CONTEXT = ContextPolicy()
+_CLARIFY_CONTEXT = ContextPolicy(system=CLARIFY_SYSTEM)
+
 STAGES = StageRegistry()
 STAGES.add(StageSpec(
     name=CONVERSE,
     build=build_converse_graph,
     description="与用户对话、调用工具完成任务（含授权闸门）",
+    context=_CONVERSE_CONTEXT,
 ))
 STAGES.add(StageSpec(
     name=CLARIFY,
-    build=build_clarify_graph,
+    # 拓扑只认 (provider, tools)；规程在这里从一个声明源注入，不另留第二份常量。
+    build=lambda provider, tools: build_clarify_graph(
+        provider, tools, system=_CLARIFY_CONTEXT.system,
+    ),
     description=(
         "需求澄清：读需求原文与知识库，拆成结构化需求清单并全域扫出分级模糊点，"
         "查不实的报给用户裁决，最终落一份澄清后的需求文档"
     ),
+    context=_CLARIFY_CONTEXT,
 ))
 
 

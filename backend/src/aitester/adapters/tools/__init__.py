@@ -32,7 +32,6 @@ def build_default_registry(
     kb=None,
     agent_id: str = "console",
     project_id: str = "",
-    usage=None,
 ) -> ToolRegistry:
     """构建预装全部内置工具的注册表。
 
@@ -40,36 +39,33 @@ def build_default_registry(
     不传则新建一个仅在本注册表生命周期内有效的记录。
     `kb` 为 RemeMemoryManager（或其同签名替身）；不传则不注册知识库工具；
     传了但 `kb_enabled` 关闭（`is_enabled` 为假）同样不注册，模型不可见。
-    `usage` 为本回合的上下文累加件（ContextUsage 或 None）：它必须进**每一处**构造，
-    漏一处就等于给「一回合只一本账」发明第二个实现——截断留痕会记到另一本（或没有）账上。
     """
     store = observed if observed is not None else FileObservationStore()
     registry = ToolRegistry()
     for cls in (ReadTool, WriteTool, EditTool):
-        registry.register(cls(cwd=cwd, session_id=session_id, observed=store, usage=usage))
+        registry.register(cls(cwd=cwd, session_id=session_id, observed=store))
     for cls in SEARCH_TOOLS:
-        registry.register(cls(cwd=cwd, usage=usage))
+        registry.register(cls(cwd=cwd))
     for cls in COMMAND_TOOLS:
-        registry.register(cls(cwd=cwd, usage=usage))
+        registry.register(cls(cwd=cwd))
     for cls in OCR_TOOLS:
-        registry.register(cls(cwd=cwd, usage=usage))
+        registry.register(cls(cwd=cwd))
     for cls in HTML_TOOLS:
-        registry.register(cls(cwd=cwd, session_id=session_id, observed=store, usage=usage))
-    registry.register(WebSearchTool(usage=usage))
+        registry.register(cls(cwd=cwd, session_id=session_id, observed=store))
+    registry.register(WebSearchTool())
     if kb is not None and getattr(kb, "is_enabled", True):
         pid = (project_id or "").strip()
         registry.register(
-            KbSearchTool(kb=kb, agent_id=agent_id, project_id=pid, usage=usage)
+            KbSearchTool(kb=kb, agent_id=agent_id, project_id=pid)
         )
         registry.register(
-            KbSaveTool(kb=kb, agent_id=agent_id, project_id=pid, usage=usage)
+            KbSaveTool(kb=kb, agent_id=agent_id, project_id=pid)
         )
-        registry.register(PrepareKbWriteTool(kb_root=Path(kb.kb_root_dir), usage=usage))
-        # KB 文件维护：硬删/正文替换/删元数据字段——均为零写盘草案工具，
-        # 落盘只由用户确认后、前端调 /api/kb/{delete,edit,frontmatter_delete} 完成（模型不持执行工具）。
-        registry.register(PrepareKbDeleteTool(usage=usage))
-        registry.register(PrepareKbEditTool(usage=usage))
-        registry.register(PrepareKbFrontmatterTool(usage=usage))
+        registry.register(PrepareKbWriteTool(kb_root=Path(kb.kb_root_dir)))
+        # KB 文件维护：硬删/正文替换/删元数据字段——均为零写盘草案工具，落盘只由用户确认后、前端调 /api/kb/{delete,edit,frontmatter_delete} 完成（模型不持执行工具）。
+        registry.register(PrepareKbDeleteTool())
+        registry.register(PrepareKbEditTool())
+        registry.register(PrepareKbFrontmatterTool())
     return registry
 
 

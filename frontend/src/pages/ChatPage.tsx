@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import {
   ApiError, chatAnswer, chatApprove, chatResumeStream, chatSendStream, chatStop, deleteChatSession,
   getCapabilities, getModels, getPending, getProjects, getSessionMessages, getSessions,
-  type AgentInfo, type AuthDecision, type ChatMessage, type ChatSession, type ContextSnapshot, type HealthResponse,
+  type AgentInfo, type AuthDecision, type ChatMessage, type ChatSession, type HealthResponse,
   type PermMode, type PendingRunInfo, type Project, type StreamEvent,
 } from "../api/client";
 import { applyEvent, finalize, held, newStreamState, type StreamingState } from "./chat/streamState";
@@ -59,8 +59,6 @@ export default function ChatPage({ health, healthError, onOpenSettings, onRetryH
   const wsDirtyRef = useRef(false);                        // 工作区脏文档：切项目前问一句
   const [query, setQuery] = useState("");
   const [modelLabel, setModelLabel] = useState("未配置模型");
-  // 上下文读数只认后端快照：null 代表「这一回合没有读数」，界面显示「—」而不是 0%（CM-3）
-  const [ctxSnap, setCtxSnap] = useState<ContextSnapshot | null>(null);
   const [error, setError] = useState("");
   const [permMode, setPermMode] = useState<PermMode>(loadPermMode);
   const [pendingRuns, setPendingRuns] = useState<PendingRunInfo[]>([]);
@@ -201,21 +199,17 @@ export default function ChatPage({ health, healthError, onOpenSettings, onRetryH
     const seq = ++openSeq.current;                    // 只认最新一次点击，慢响应不得覆盖后点的会话
     loadingRef.current = !!id;                        // 新点击直接接管在途标记：null 代表「没有正文要拉」，否则上一条 stale 请求的 finally 不认它，标记永真
     setActiveId(id);
-    if (!id) { setMessages([]); setCtxSnap(null); return; }
+    if (!id) { setMessages([]); return; }
     try {
       const j = await getSessionMessages(id, agentId, projectId);
       if (seq !== openSeq.current) return;
       setMessages(j.messages);
-      // meter 跟的是「这条会话最后一次的读数」：倒找第一条 assistant 行，老 jsonl 行没有该节 ⇒ 「—」
-      const last = [...j.messages].reverse().find((m) => m.role === "assistant");
-      setCtxSnap(last?.context ?? null);
     } catch (err) {
       if (seq !== openSeq.current) return;
       // 加载失败就退回「新会话」：留着 activeId 会让页头挂着那条会话的标题、正文却是欢迎态，
       // 此时发送等于悄悄续写那条没加载出来的会话
       setActiveId(null);
       setMessages([]);
-      setCtxSnap(null);
       toast(err instanceof ApiError ? err.message : String(err));
     } finally {
       if (seq === openSeq.current) loadingRef.current = false;
@@ -265,10 +259,8 @@ export default function ChatPage({ health, healthError, onOpenSettings, onRetryH
       const f = finalize(st, done);
       liveRef.current = null;
       setLive(null);
-      setCtxSnap(f.context ?? null);
       setMessages((prev) => [...prev, {
         role: "assistant", content: f.content, ts: Date.now(), steps: f.steps, stopped: f.stopped,
-        context: f.context ?? null,
       }]);
       if (f.sessionId !== activeId) setActiveId(f.sessionId);
       setWsSeq((n) => n + 1);            // 模型可能刚写了产出物：工作区树静默重拉（被停止也照拉）
@@ -645,7 +637,6 @@ export default function ChatPage({ health, healthError, onOpenSettings, onRetryH
         <Composer
           input={input}
           busy={busy}
-          usage={ctxSnap}
           projectName={currentProject?.name ?? ""}
           permMode={permMode}
           permLocked={pendingRuns.length > 0}

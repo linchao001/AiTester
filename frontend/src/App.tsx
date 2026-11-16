@@ -1,24 +1,25 @@
 import { useCallback, useEffect, useState } from "react";
-import { Navigate, NavLink, Route, Routes } from "react-router-dom";
+import { Navigate, NavLink, Route, Routes, useNavigate } from "react-router-dom";
 import { getHealth, type HealthResponse } from "./api/client";
-import SettingsModal from "./components/settings/SettingsModal";
 import ChatPage from "./pages/ChatPage";
 import KbPage from "./pages/KbPage";
 import ProjectsPage from "./pages/ProjectsPage";
+import SettingsPage from "./pages/SettingsPage";
 import "./App.css";
 
 const tabs = [
   { to: "/chat", label: "💬 聊天" },
   { to: "/kb", label: "📚 知识库" },
   { to: "/projects", label: "🗂 项目管理" },
+  { to: "/settings", label: "⚙ 设置" },
 ];
 
 const HEALTH_RETRY_MS = 3000;
 
 export default function App() {
+  const navigate = useNavigate();
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const refreshHealth = useCallback(() => {
     getHealth()
@@ -59,7 +60,6 @@ export default function App() {
           ))}
         </nav>
         <div className="spacer"></div>
-        <button className="icon-btn" title="设置" onClick={() => setSettingsOpen(true)}>⚙</button>
       </header>
       <Routes>
         <Route path="/" element={<Navigate to="/chat" replace />} />
@@ -69,17 +69,15 @@ export default function App() {
             <ChatPage
               health={health}
               healthError={healthError}
-              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenSettings={() => navigate("/settings?tab=model")}
               onRetryHealth={refreshHealth}
             />
           }
         />
         <Route path="/kb" element={<KbPage />} />
         <Route path="/projects" element={<ProjectsPage />} />
+        <Route path="/settings" element={<SettingsPage onChanged={refreshHealth} />} />
       </Routes>
-      {settingsOpen && (
-        <SettingsModal onClose={() => setSettingsOpen(false)} onChanged={refreshHealth} />
-      )}
     </div>
   );
 }

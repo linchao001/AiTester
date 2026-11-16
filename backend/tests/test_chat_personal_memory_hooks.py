@@ -8,7 +8,6 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from aitester.adapters.llm import MockProvider
 from aitester.agents.case_design import react_orchestration
-from aitester.context.usage import ContextUsage
 from aitester.memory import InMemoryMemoryStore
 from aitester.services.chat import ChatService, PreparedRun
 
@@ -57,7 +56,6 @@ def _prepared(
         messages=[SystemMessage(content="sys"), HumanMessage(content=message)],
         agent_id="case_design",
         project_id="proj_1",
-        usage=ContextUsage(0),
     )
 
 
@@ -79,8 +77,7 @@ def test_search_failure_does_not_break_persist():
     spy = SpyPersonal()
     svc = ChatService(personal=spy, memory=InMemoryMemoryStore())
     prepared = _prepared(svc.memory)
-    snap = svc._persist(prepared, "ok", steps=[], stopped=False)
-    assert snap is not None
+    svc._persist(prepared, "ok", steps=[], stopped=False)
     assert len(svc.memory.recall(prepared.key)) == 2
 
 

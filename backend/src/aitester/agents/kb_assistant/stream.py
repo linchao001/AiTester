@@ -17,8 +17,6 @@ from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, Tool
 from aitester.adapters.llm import LlmProvider
 from aitester.adapters.tools.base import AiTooler
 from aitester.agents.kb_assistant.graph import make_create_agent_builder
-from aitester.context import meter
-from aitester.context.usage import ContextUsage
 from aitester.kernel import (
     GraphBuilder,
     Orchestration,
@@ -30,9 +28,9 @@ from aitester.kernel import (
 
 
 class _KbTranslator:
-    """create_agent 图的分片翻译，兼本流的用量记账与取消判定。
+    """create_agent 图的分片翻译，兼取消判定。
 
-    - `messages`：node=model 的 AIMessageChunk → delta，顺带抓 usage_metadata；
+    - `messages`：node=model 的 AIMessageChunk → delta；
       工具轮 ToolMessage 也在这一层但不用它（updates 里的那条才带 status/artifact）；
     - `updates`：model 节点的 AIMessage（含已解析 tool_calls）→ call/turn；
       tools 节点的 ToolMessage → step/draft。
@@ -41,32 +39,16 @@ class _KbTranslator:
     「已生成正文但尚未下发 turn」的那一段，把带部分正文的正常收尾打成空回复。
     """
 
-    def __init__(self, usage: ContextUsage | None = None,
-                 control: RunControl | None = None) -> None:
-        self._usage = usage
+    def __init__(self, control: RunControl | None = None) -> None:
         self._control = control
         # 调用 id → 声明它的那条调用（折流要拿 args 做 detail 摘要）
         self._calls: dict[str, dict[str, Any]] = {}
-        self._in: int | None = None
-        self._out: int | None = None
 
     def open(self, messages: list[BaseMessage]) -> None:
-        if self._usage is None:
-            return
-        try:
-            self._usage.note_request(meter.estimate_messages(messages))
-        except Exception as exc:            # 尺自己坏了也只许「这一轮没读数」，不许把回合打死
-            self._usage.note_request(0)
-            self._usage.error = f"计量失败：{type(exc).__name__}"
+        pass
 
     def close(self, stopped: bool) -> None:
-        if self._usage is None:
-            return
-        # 跑完整条流才拿真值：断开/取消时用量尚未发生完，一律声明「这轮没有真值」
-        if stopped:
-            self._usage.note_response(None, None)
-        else:
-            self._usage.note_response(self._in, self._out)
+        pass
 
     def __call__(self, mode: str, payload: Any) -> Iterable[Signal]:
         if self._control is not None and self._control.cancelled:
@@ -75,10 +57,6 @@ class _KbTranslator:
             msg, meta = payload
             if not isinstance(msg, AIMessageChunk) or meta.get("langgraph_node") != "model":
                 return []
-            um = getattr(msg, "usage_metadata", None)
-            if um:
-                self._in = um.get("input_tokens") or self._in
-                self._out = um.get("output_tokens") or self._out
             piece = str(msg.content or "")
             return [("delta", {"text": piece})] if piece else []
         if not isinstance(payload, dict):
@@ -133,19 +111,17 @@ def stream_create_agent_graph(
     thread_id: str = "",
     resume: Any = None,
     gate: Any = None,
-    usage: ContextUsage | None = None,
 ) -> Iterator[dict[str, Any]]:
     """create_agent 图的实时事件折流：产出与 react 流同一套词表（delta/call/step/draft/finish）。
 
     轮次与 react 同口径：round = 1 + 已落地 ToolMessage 数。reply 取最后一个无 tool_calls 的
-    model 轮正文（与 react「后写非工具轮 content 覆盖」同语义）。计量由翻译器在 open/close
-    两个时机补：开流 note_request(估算)，收尾从块 usage_metadata 取真值；未跑完（停止）则声明无真值。
+    model 轮正文（与 react「后写非工具轮 content 覆盖」同语义）。
     kb_assistant 无 gate、不从中断续跑：这两个形参接住但不消费（与 react 流签名对齐好分流）。
     """
     return stream_events(
         build, provider, tools, messages,
         stream_mode=["messages", "updates"],
-        translator=_KbTranslator(usage=usage, control=control),
+        translator=_KbTranslator(control=control),
         control=control, thread_id=thread_id, gate=gate, resume=resume,
     )
 
@@ -155,8 +131,7 @@ def create_agent_orchestration(build: GraphBuilder) -> Orchestration:
     return bind(
         build,
         stream_mode=["messages", "updates"],
-        make_translator=lambda *, control=None, usage=None:
-            _KbTranslator(usage=usage, control=control),
+        make_translator=lambda *, control=None: _KbTranslator(control=control),
     )
 
 

@@ -1,12 +1,10 @@
 import { useEffect, useState } from "react";
-import { fmtK } from "../../utils";
-import type { ContextSnapshot, PermMode } from "../../api/client";
+import type { PermMode } from "../../api/client";
 import { PERM_MODES, permMeta } from "./utils";
 
 interface Props {
   input: string;
   busy: boolean;
-  usage: ContextSnapshot | null;  // 后端每回合的读数快照：界面只呈现，不折算 token（CM-5）
   projectName: string;     // 只读橙 chip 的文案源（项目维度，第 2 片接入）；空串代表项目还没落地，chip 不渲染
   permMode: PermMode;      // 当前档位：chip 的图标、文案与选中态唯一来源
   permLocked: boolean;     // 有待批就置灰（走查 15）：档位与挂起中那轮的判定必须一致
@@ -19,7 +17,7 @@ interface Props {
   onSubmit: () => void;
 }
 
-/** 原型 :611-624 逐字对齐：bar 内只有 上下文 meter + 橙项目 chip + 蓝 perm chip + spacer + 发送。
+/** 原型 :611-624 逐字对齐：bar 内只有橙项目 chip + 蓝 perm chip + spacer + 发送。
  *  原型橙 chip（:617）是「📁 项目」只读展示，路径不进 UI（第 2 片偏离 5）；
  *  模型 chip 在 chat-header（:598），不在 composer 内，勿在此重复。 */
 export default function Composer(p: Props) {
@@ -31,24 +29,6 @@ export default function Composer(p: Props) {
     return () => document.removeEventListener("click", close);
   }, [permOpen]);
 
-  const u = p.usage;
-  const pct = u && u.window > 0 ? Math.min(100, Math.round((u.peak_occupancy / u.window) * 100)) : 0;
-  // 估算读数除了 tooltip 里的「估算」二字，界面上也必须看得出来（R-C1：不许伪装成真值）。
-  // 前缀、类名、tooltip 三处共用这一个判据：写两遍比较式就会分叉成「有 ≈ 却没有半透明条」。
-  const est = !!u && u.occupancy_source !== "actual";
-  const cls = `ctx-meter${pct >= 90 ? " hot" : pct >= 70 ? " warn" : ""}${est ? " est" : ""}`;
-  const trunc = u && u.truncated?.length
-    ? ` · 本回合截断 ${u.truncated.length} 处（`
-      + u.truncated.map((t) => `${t.tool} 原 ${fmtK(t.original)}→留 ${fmtK(t.kept)}（省 ${fmtK(t.dropped)}）`).join("；")
-      + "）"
-    : "";
-  const tip = !u || u.window <= 0
-    ? "没有后端上下文读数：可能是这条会话的行早于读数落盘、模型未配置最大上下文，或这一回合没产生调用"
-    : `上下文占用 ${fmtK(u.peak_occupancy)} / ${fmtK(u.window)} tokens`
-      + `（${est ? "估算" : "真值"}·本回合 ${u.rounds} 次调用`
-      + `·累计输入 ${fmtK(u.spent_input)}、输出 ${fmtK(u.spent_output)}）${trunc}`
-      + (u.error ? `·读数缺口：${u.error}` : "")
-      + (pct >= 90 ? "：已接近上限，建议新建会话" : "");
   // 阻塞原因非空就不给发：ChatPage.send 在这种状态下是静默 return 的，按钮若还亮着就是死按钮
   const canSend = p.input.trim().length > 0 && !p.busy && !p.sendBlock;
   // 自增高只在这里做：打字、chip 填值、失败回填都只改 input，清空时同样要显回落，
@@ -74,10 +54,6 @@ export default function Composer(p: Props) {
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (canSend) p.onSubmit(); } }}
         />
         <div className="bar">
-          <span className={cls} title={tip}>
-            <i className="cm-bar"><b style={{ width: `${pct}%` }} /></i>
-            <span className="cm-pct">{u && u.window > 0 ? `${est ? "≈" : ""}${pct}%` : "—"}</span>
-          </span>
           {/* 只读展示：路径不进 UI（第 2 片偏离 5）。必须压掉 .c-chip 的 cursor:pointer，
               否则纯装饰 span 会伪装成可点控件——第 1 片「0 个死按钮」的同一条判据。
               项目名还没落地时整只 chip 不渲染：光杆「📁 」是第二种伪装成有内容的空壳 */}

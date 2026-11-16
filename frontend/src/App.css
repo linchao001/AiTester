@@ -223,13 +223,6 @@
     font-size:14px;line-height:1.6;min-height:44px;max-height:160px;
   }
   .composer .bar{display:flex;align-items:center;gap:10px;margin-top:6px}
-  .ctx-meter{display:inline-flex;align-items:center;gap:7px;font-size:11.5px;color:var(--text-2);cursor:default}
-  .ctx-meter .cm-bar{display:block;width:66px;height:6px;border-radius:999px;background:#ece4d6;overflow:hidden;flex:none}
-  .ctx-meter .cm-bar b{display:block;height:100%;width:0;border-radius:999px;background:var(--ok);transition:width .2s ease}
-  .ctx-meter .cm-pct{min-width:32px;text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
-  .ctx-meter.warn{color:#a97c14} .ctx-meter.warn .cm-bar b{background:#e2a30d}
-  .ctx-meter.hot{color:var(--fail)} .ctx-meter.hot .cm-bar b{background:var(--fail)}
-  .ctx-meter.est .cm-bar b{opacity:.55}
   .c-chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:4px 10px;font-size:12px;color:#5c554b;background:#fff;cursor:pointer}
   .c-chip.orange{border-color:#f3d9b8;background:var(--primary-soft);color:var(--primary-deep)}
   .c-chip.blue{border-color:#cdddfb;color:#4f7cff}
@@ -419,10 +412,23 @@
   .agent-opts label.on{border-color:var(--primary);background:var(--primary-soft);color:var(--primary-deep);font-weight:700}
   .agent-opts input{accent-color:var(--primary)}
 
-  /* ============ 设置：模型配置弹窗 ============ */
-  .set-modal{width:860px}
-  .set-body{display:flex;gap:0;border-top:1px solid var(--line);margin-top:12px;min-height:420px}
-  .set-left{width:220px;flex:none;border-right:1px solid var(--line);background:#faf6f0;padding:12px;display:flex;flex-direction:column;gap:8px}
+  /* ============ 设置页 ============ */
+  .set-page{display:flex;height:calc(100vh - 56px);overflow:hidden}
+  .set-nav{width:216px;flex:none;display:flex;flex-direction:column;gap:4px;padding:16px 12px;background:var(--bg-side);border-right:1px solid var(--line);overflow-y:auto}
+  .set-nav-title{font-size:12px;font-weight:800;color:var(--text-2);letter-spacing:.6px;padding:2px 12px 10px}
+  .set-nav-item{display:flex;align-items:center;gap:9px;height:40px;padding:0 12px;border-radius:10px;font-size:13.5px;font-weight:600;color:#6d6459;text-align:left;flex:none}
+  .set-nav-item:hover{background:#efe8dc;color:var(--text)}
+  .set-nav-item.on{background:var(--primary-soft);color:var(--primary-deep);box-shadow:inset 0 0 0 1px #f3d9b8}
+  .set-nav-item .ico{font-size:15px}
+  .set-main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--card)}
+  .set-main-head{flex:none;display:flex;align-items:center;gap:16px;padding:18px 26px;border-bottom:1px solid var(--line)}
+  .set-main-head .set-title h1{font-size:17px;font-weight:800}
+  .set-main-head .set-title .sub{font-size:12px;color:var(--text-2);margin-top:4px}
+  .set-main-head .spacer{flex:1}
+  .set-main-body{flex:1;min-height:0;display:flex;overflow:hidden}
+  .set-pane{display:flex;flex:1;min-width:0;min-height:0}
+  .set-tip.err{padding:10px 26px 0;color:var(--fail)}
+  .set-left{width:248px;flex:none;border-right:1px solid var(--line);background:#faf6f0;padding:14px;display:flex;flex-direction:column;gap:8px}
   .set-l-head{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;color:#5c554b;padding:0 2px}
   .set-l-head .num{font-size:11px;color:var(--text-2);background:#fff;border:1px solid var(--line);border-radius:999px;padding:0 6px}
   .m-list{display:flex;flex-direction:column;gap:6px;overflow-y:auto;flex:1;min-height:0}
@@ -449,8 +455,6 @@
   .test-state{font-size:12px;font-weight:700}
   .test-state.ok{color:var(--ok)} .test-state.fail{color:var(--fail)} .test-state.run{color:var(--text-2)}
   .model-chip{position:relative}
-  .set-modal{width:960px;height:640px;max-height:90vh;display:flex;flex-direction:column}
-  .set-body{max-height:none;flex:1;min-height:0}
   .def-llm{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;color:#5c554b}
   .def-llm select{border:1px solid var(--line);border-radius:999px;padding:5px 10px;font-size:12.5px;background:#fff;max-width:300px;color:inherit}
   .sec-title{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:800;color:#3f3a32;margin:2px 0 10px}
@@ -471,28 +475,35 @@
   .mdl-table .num-c .k{display:block;font-size:10.5px;color:var(--text-2);font-weight:600}
   .mdl-table input[type=checkbox]{accent-color:var(--primary);width:15px;height:15px;cursor:pointer}
   .cap-tag{display:inline-block;background:#f1eadf;border-radius:5px;padding:1px 6px;font-size:10.5px;color:#6d6459;white-space:nowrap}
-  /* 设置弹窗：三个分区 */
-  .s-tabs{display:flex;gap:4px;padding:10px 16px 0;border-bottom:1px solid var(--line)}
-  .s-tab{border:1px solid transparent;background:transparent;padding:7px 13px;font-size:12.5px;font-weight:700;color:#6b6255;border-radius:9px 9px 0 0;cursor:pointer}
-  .s-tab:hover{color:var(--primary-deep)}
-  .s-tab.on{background:#fff;border-color:var(--line);border-bottom-color:#fff;color:var(--primary-deep);margin-bottom:-1px}
-  .set-body.tabbed{border-top:none;margin-top:0}
+  .set-main-body .set-right{padding:20px 28px 32px}
   .ag-desc{font-size:12.5px;line-height:1.7;color:#5c554b;background:#fbf7f0;border:1px solid var(--line);border-radius:10px;padding:9px 11px}
   .ag-prompt{margin:8px 0 0;background:#3a352c;color:#f3ece0;border-radius:10px;padding:11px 13px;font:11.5px/1.75 Consolas,monospace;white-space:pre-wrap;word-break:break-word;max-height:230px;overflow:auto}
   .agent-opts label.dis{color:#a9a196;border-style:dashed;cursor:not-allowed;background:#f7f4ee}
   .agent-opts label.dis input{cursor:not-allowed}
   .t-state{display:inline-flex;align-items:center;gap:4px;font-weight:700;font-size:11px}
   .t-state.on{color:var(--ok)} .t-state.off{color:var(--text-2)}
-  .mdl-table .tgrp td{background:#f7f2ea;font-weight:800;color:#5c554b;font-size:11.5px;letter-spacing:.3px}
-  .mdl-table .tname{display:flex;align-items:center;gap:7px;font-weight:700}
-  .mdl-table .tname .mid{font-weight:700}
-  .mdl-table .tdesc{color:#5c554b;font-size:12px;max-width:420px;line-height:1.6}
   .mini-btn.danger{border-color:#e9c9c2;color:var(--fail)}
-  /* 4) 工具可用性是后端新增语义（本机缺依赖），原型无「不可用」状态，
-        故补灰色禁用行与可读的原因注；配色沿用既有 token。 */
-  .mdl-table tr.t-dis td{background:#faf7f1}
-  .mdl-table tr.t-dis .tdesc,.mdl-table tr.t-dis .tname{color:#a9a196}
-  .mdl-table .mnote.warn{color:var(--primary-deep)}
+  /* 工具页：按类型分组的卡片 + 描述溢出悬浮层 */
+  .tool-page{display:flex;flex-direction:column;gap:18px}
+  .tool-page .sec-title{margin-bottom:0}
+  .tool-group-title{display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:800;color:#5c554b;margin:0 0 10px}
+  .tool-group-title .num{font-size:11px;color:var(--text-2);background:#f4efe6;border-radius:999px;padding:0 7px;font-weight:600}
+  .tool-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:12px}
+  .tool-card{display:flex;flex-direction:column;gap:9px;border:1px solid var(--line);border-radius:12px;background:#fff;padding:13px 14px;transition:border-color .15s,box-shadow .15s}
+  .tool-card:hover{border-color:var(--primary);box-shadow:0 4px 14px rgba(60,45,20,.08)}
+  .tool-card.dis{background:#faf7f1;border-style:dashed}
+  .tool-card.dis:hover{border-color:var(--line);box-shadow:none}
+  .tool-card-head{display:flex;align-items:center;gap:8px}
+  .tool-card-head .spacer{flex:1}
+  .tool-card-icon{font-size:15px}
+  .tool-card-name{font-size:13.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tool-card-desc{font-size:12px;line-height:1.7;color:#5c554b;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:3.4em}
+  .tool-card.dis .tool-card-name,.tool-card.dis .tool-card-desc{color:#a9a196}
+  .tool-card-foot{display:flex;align-items:center;gap:8px;margin-top:auto}
+  .tool-card-foot .mini-btn{flex:none;margin-left:auto}
+  .tool-card-note{flex:1;min-width:0;font-size:11px;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tool-card-note.warn{color:var(--primary-deep)}
+  .tool-float{position:fixed;z-index:130;background:#332c22;color:#fff;border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.75;box-shadow:0 10px 26px rgba(30,22,10,.3);max-height:240px;overflow:auto;pointer-events:none;word-break:break-word}
   .agent-opts label .na{margin-left:4px;font-size:10.5px;color:#a9a196}
   .mdl-empty{text-align:center;color:var(--text-2);font-size:12px;padding:18px 0}
   .mdl-edit{margin-top:14px;background:#fbf7f0;border:1px solid #f0e5d3;border-radius:12px;padding:12px 14px 14px}

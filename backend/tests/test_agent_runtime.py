@@ -9,7 +9,6 @@ import pytest
 from aitester.agents import find_agent
 from aitester.adapters.llm import MockProvider, ProviderConfigError
 from aitester.adapters.llm import openai_compat
-from aitester.adapters.llm.metered import MeteredProvider
 from aitester.adapters.tools import build_default_registry
 from aitester.adapters.tools.file_tools import FileObservationStore
 from aitester.config import Settings
@@ -102,12 +101,8 @@ def test_provider_override_skips_model_resolution(tmp_path: Path) -> None:
     runtime, _, _ = _runtime(tmp_path)  # 全局也没配 Key
     mock = MockProvider()
     instance = runtime.build("case_design", "s1", provider_override=mock)
-    # C5：注入的替身也被计量缝包上（否则离线端到端永远量不到），但包的就是那一个替身——
-    # 短路语义没变：仍然不解析模型，窗口因此是「未知」的 0
-    assert isinstance(instance.provider, MeteredProvider)
-    assert instance.provider.inner is mock
-    assert instance.provider.usage is instance.usage
-    assert instance.usage.window == 0
+    # 注入即短路：原样使用替身，不解析模型配置
+    assert instance.provider is mock
     assert _FakeChat.last == {}
 
 
@@ -221,14 +216,11 @@ def test_registry_uses_project_cwd_when_given(
 
 def test_instances_are_independent_objects(tmp_path: Path) -> None:
     runtime, _, _ = _runtime(tmp_path)
-    mock = MockProvider()  # 同一个注入对象传两次，才能验证「实例各自新建」而非「provider 相同」
+    mock = MockProvider()  # 注入即短路：两次装配都原样拿这个替身，不另包一层
     a = runtime.build("case_design", "s1", provider_override=mock)
     b = runtime.build("case_design", "s1", provider_override=mock)
     assert a is not b
-    # C5 之后一回合一个计量缝：共用同一个包装对象就是共用同一本账，两回合的读数必须互不串味
-    assert a.provider is not b.provider
-    assert a.provider.inner is b.provider.inner is mock   # 注入的仍是同一个 mock
-    assert a.usage is not b.usage and a.provider.usage is a.usage
+    assert a.provider is b.provider is mock
     assert a.tools and len(a.tools) == len(b.tools)
     assert [t.tool_id() for t in a.tools] == [t.tool_id() for t in b.tools]
     assert all(x is not y for x, y in zip(a.tools, b.tools))  # 工具对象也每次新建，不跨请求复用
