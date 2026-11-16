@@ -1,0 +1,39 @@
+"""按项目打开运行日志：每项目一个 `store.db`，跟着项目目录走。
+
+项目自包含是硬约束（拷走即搬家、删除即清空），所以日志不做服务端集中存放。
+同一项目内复用同一个 `RunJournal` 实例：建表是幂等的，但复用能省掉每次开库的
+`PRAGMA` 往返——而一次回合里每写一条事件都要落库。
+"""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+from aitester.project_runtime import project_runtime_root
+from aitester.services.project_config import ProjectService
+from aitester.storage.run_journal import RunJournal
+
+STORE_FILENAME = "store.db"
+
+
+def store_path_for(project_dir: str | Path) -> Path:
+    """`{project.dir}/.AiTester/store.db`：日志与检查点共用一个库。"""
+    return project_runtime_root(project_dir) / STORE_FILENAME
+
+
+class ProjectJournals:
+    def __init__(self, projects: ProjectService) -> None:
+        self._projects = projects
+        self._cache: dict[str, RunJournal] = {}
+        self._lock = threading.Lock()
+
+    def journal_for(self, project_id: str) -> RunJournal:
+        with self._lock:
+            journal = self._cache.get(project_id)
+            if journal is not None:
+                return journal
+            project = self._projects.get(project_id)
+            journal = RunJournal(store_path_for(project["dir"]))
+            self._cache[project_id] = journal
+            return journal

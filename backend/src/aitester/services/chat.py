@@ -10,7 +10,6 @@ from aitester.adapters.tools.base import AiTooler
 from aitester.agents import is_platform_agent
 from aitester.authorization import DEFAULT_PERM_MODE, GateContext, build_gate_context, validate_perm_mode
 from aitester.context import ContextBuilder, PassthroughContextBuilder
-from aitester.context.usage import ContextUsage
 from aitester.kernel import Orchestration, RunControl, drop_thread, new_thread_id
 from aitester.kernel.events import (
     ASK as _ASK,
@@ -38,6 +37,7 @@ from aitester.services.session_locator import SessionLocator
 from aitester.services.session_store import (
     MISSING_SESSION_DETAIL,
     SessionStoreError,
+    _now_ms,
     is_session_id,
 )
 from aitester.storage import InMemoryRepository, Repository
@@ -76,9 +76,6 @@ class PreparedRun:
     project_id: str = ""
     project_dir: str = ""         # expanduser 再 resolve：判定与续跑守卫都认它
     gate: GateContext | None = None
-    # 本回合的上下文累加件（装配根造好、provider/工具共用同一本）：手工装配的挂具实例
-    # 没有它 ⇒ None ⇒ 落盘与终帧的 context 键都是 null，界面显「—」
-    usage: ContextUsage | None = None
 
 
 class ChatService:
@@ -95,6 +92,7 @@ class ChatService:
         projects: ProjectService | None = None,
         pending: PendingRegistry | None = None,
         personal: Any | None = None,
+        journals: Any | None = None,
     ) -> None:
         self.provider = provider
         self.agent_runtime = agent_runtime
@@ -107,6 +105,30 @@ class ChatService:
         self.pending = pending if pending is not None else PendingRegistry()
         # Reme 个人记忆（可选）；None=不挂钩子（存量单测 / 未启用）
         self.personal = personal
+        # 运行日志（可选）：None=不记账（存量单测直调、echo 路径）
+        self.journals = journals
+
+    def _journal_sink(self, project_id: str, run_id: str):
+        """本轮的记录态出口：每条事件追加一行日志。
+
+        日志失败绝不打断回合——记账是旁路，用户正在看的答案比日志完整更重要。
+        但失败要留话：静默吞掉会让「日志怎么少了半轮」永远查不出来。
+        """
+        if self.journals is None or not project_id or not run_id:
+            return None
+        try:
+            journal = self.journals.journal_for(project_id)
+        except Exception:
+            logger.warning("运行日志不可用，本轮不记账：project=%s", project_id, exc_info=True)
+            return None
+
+        def sink(type_: str, event: dict[str, Any]) -> None:
+            try:
+                journal.append(run_id, str(event.get("stage") or ""), type_, event)
+            except Exception:
+                logger.warning("写入运行日志失败：run=%s type=%s", run_id, type_, exc_info=True)
+
+        return sink
 
     def _complete(
         self,
@@ -257,24 +279,15 @@ class ChatService:
             project_id=pid,
             project_dir=project_dir,
             gate=gate,
-            usage=instance.usage,
         )
 
     def _persist(
         self, prepared: PreparedRun, reply: str, steps: list[dict[str, Any]], stopped: bool
-    ) -> dict[str, Any] | None:
-        """终态落盘：用户句 + assistant 句（带 steps/stopped/context）+ 仓储快照，
-        顺序与迁移前一致。
-
-        返回本回合的上下文快照：done 帧与磁盘那一行必须是**同一份**快照（在 `_persist`
-        里算一次、把它交出去），两处各取一次就是「门上的话会说谎」同族。没有账的挂具
-        实例（手工装配的 AgentInstance）回 None。
-        """
-        usage = prepared.usage
-        snapshot = usage.snapshot() if usage is not None else None
+    ) -> None:
+        """终态落盘：用户句 + assistant 句（带 steps/stopped）+ 仓储快照，顺序与迁移前一致。"""
         prepared.memory.save(prepared.key, "user", prepared.message)
         prepared.memory.save(prepared.key, "assistant", reply,
-                             steps=steps, stopped=stopped, context=snapshot)
+                             steps=steps, stopped=stopped)
         self.repo.put(f"session:{prepared.key}",
                       {"session_id": prepared.key, "last_reply": reply})
         # 平台智能体（kb_assistant）即使已绑项目也不写 Reme 个人记忆
@@ -292,7 +305,6 @@ class ChatService:
                     {"role": "assistant", "content": reply},
                 ],
             )
-        return snapshot
 
     def stream_turn(
         self, prepared: PreparedRun, control: RunControl | None = None, run_id: str = ""
@@ -316,11 +328,22 @@ class ChatService:
         """
         control = control or RunControl()
         thread_id = run_id or new_thread_id()
+        # 开卷先于跑图：日志里「有开卷无收卷」正是重启时要找的可续 run
+        sink = self._journal_sink(prepared.project_id, thread_id)
+        if sink is not None:
+            try:
+                self.journals.journal_for(prepared.project_id).open_run(
+                    thread_id, prepared.session_id, prepared.agent_id,
+                    prepared.project_id, "", _now_ms(),
+                )
+            except Exception:
+                logger.warning("开卷失败，本轮不记账：run=%s", thread_id, exc_info=True)
+                sink = None
         # 编排随智能体走：走它自己包里那套编排层，这里不再按智能体分叉
         events = prepared.orchestration.stream(
             prepared.provider, prepared.tools, prepared.messages,
             control=control, thread_id=thread_id, gate=prepared.gate,
-            usage=prepared.usage,
+            on_event=sink,
         )
         return self._fold_turn(events, prepared, control, thread_id)
 
@@ -353,13 +376,18 @@ class ChatService:
                     else:
                         waiting.append({k: event[k] for k in _WAIT_KEYS})
                 elif kind == "step":
-                    steps.append({k: event[k] for k in _STEP_KEYS})
+                    # 归属跟着过程行走：磁盘行与 API 都靠它分栏，_STEP_KEYS 之外只多这个可选键
+                    step = {k: event[k] for k in _STEP_KEYS}
+                    if event.get("stage"):
+                        step["stage"] = str(event["stage"])
+                    steps.append(step)
                 elif kind == "delta":
                     r = int(event["round"])
                     visible[r] = visible.get(r, "") + str(event["text"])
                 yield event
             if outcome is not None and outcome["pending"] and not control.cancelled:
                 self._hold(prepared, thread_id, entry, visible, steps, waiting)
+                self._close_run(prepared, thread_id, "pending")
                 return
             # stream_graph 保证终帧 finish：走到这里 outcome 必非空，无需兜底
             # R8：待批途中按停止——工具轮的 finish.reply 恒为空串（正文只在无工具轮才写），
@@ -369,7 +397,8 @@ class ChatService:
                      if hung else str(outcome["reply"]))
             stopped = True if hung else bool(outcome["stopped"])
             disk_steps = _steps_for_disk(outcome, steps)
-            snapshot = self._persist(prepared, reply, disk_steps, stopped)
+            self._persist(prepared, reply, disk_steps, stopped)
+            self._close_run(prepared, thread_id, "stopped" if stopped else "done")
             # 对外始终无 result：有 traces 时从 disk 剥离；否则沿用收集期的 public steps
             public = (
                 _public_steps(disk_steps)
@@ -395,7 +424,6 @@ class ChatService:
                 "session_id": prepared.session_id,
                 "title": stored.title if stored is not None else "",
                 "stopped": stopped,
-                "context": snapshot,          # 与磁盘那一行同一份快照，只算这一次
             }
         except GeneratorExit:
             control.cancel()
@@ -418,12 +446,28 @@ class ChatService:
                 )
             # 断开 == 停止（第 4 片同语义）：留下的条目一律作废，线程也不再等批准
             self._release(thread_id, entry)
+            self._close_run(prepared, thread_id, "stopped")
             raise
         except Exception:
             # 图跑挂（provider 故障、事件缺键）：条目和检查点线程都不留。
             # 挂起过的 run 若留着条目，里面那把决策已进 consumed，用户再点续跑就是永久 400。
             self._release(thread_id, entry)
+            self._close_run(prepared, thread_id, "failed")
             raise
+
+    def _close_run(self, prepared: PreparedRun, run_id: str, status: str) -> None:
+        """收卷：把这条 run 标记成终态（done/stopped/pending/failed）。
+
+        收卷失败只留日志：run 停在 running 只会让启动时多试一次续跑，
+        而续跑拿到不存在的检查点会直接判 abandoned，不会产生错的用户可见结果。
+        """
+        if self.journals is None or not prepared.project_id or not run_id:
+            return
+        try:
+            self.journals.journal_for(prepared.project_id).close_run(
+                run_id, status, _now_ms())
+        except Exception:
+            logger.warning("运行日志收卷失败：run=%s status=%s", run_id, status, exc_info=True)
 
     def _hold(self, prepared: PreparedRun, thread_id: str,
               entry: PendingEntry | None, visible: dict[int, str],
@@ -469,12 +513,15 @@ class ChatService:
             # 决策要在续跑真开跑时才落 consumed：请求死在首帧之前的话，提前烧掉会让下一条
             # 决策喂进上一条的中断位——langgraph 的续跑值按位置匹配（实测），错一位就串味。
             taken = self.pending.take_resume(run_id)
+            # 续跑段接着写同一条 run 的日志：seq 在同一 run 内继续递增，前端回放是一条连续的
+            sink = self._journal_sink(prepared.project_id, entry.thread_id)
             yield from prepared.orchestration.stream(
                 prepared.provider, prepared.tools, prepared.messages,
                 control=control, thread_id=entry.thread_id, gate=prepared.gate,
                 # answers 只对问答卡有用；授权路径拿着它无影响（gate 只读 decision/remember）
                 resume={"decision": taken["decision"], "remember": taken["remember"],
                         "answers": taken.get("answers") or {}},
+                on_event=sink,
             )
 
         return prepared.session_id, self._fold_turn(

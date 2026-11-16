@@ -11,13 +11,11 @@ from typing import Any
 
 from aitester.agents import find_agent, is_platform_agent
 from aitester.adapters.llm import LlmProvider
-from aitester.adapters.llm.metered import MeteredProvider
 from aitester.adapters.tools import build_default_registry
 from aitester.adapters.tools.base import AiTooler
 from aitester.adapters.tools.file_tools import FileObservationStore
 from aitester.agents.case_design import CASE_DESIGN_ORCHESTRATION
 from aitester.agents.kb_assistant import KB_ASSISTANT_ORCHESTRATION
-from aitester.context.usage import ContextUsage
 from aitester.kernel import Orchestration
 from aitester.services.capability_config import CapabilityConfigService
 from aitester.services.model_config import ConfigNotFoundError, ModelConfigService
@@ -48,8 +46,6 @@ class AgentInstance:
     tools: list[AiTooler]
     # 本智能体的编排层（拓扑 + 事件流）：实例只持引用，不在这里分叉
     orchestration: Orchestration
-    # 本回合的上下文累加件：provider 侧的计量与工具侧的闸门共用它（CM-6）
-    usage: ContextUsage | None = None
 
 
 class AgentRuntime:
@@ -66,12 +62,6 @@ class AgentRuntime:
         self._model_config = model_config
         self._observations = observations if observations is not None else FileObservationStore()
         self._kb = kb
-
-    def _metered_pair(self, provider: LlmProvider,
-                      uid: str) -> tuple[LlmProvider, ContextUsage]:
-        """新回合开局：窗口在这里读一次、账在这里造一本、缝在这里包一层。别无第二处。"""
-        usage = ContextUsage(self._model_config.window_for(uid))
-        return MeteredProvider(provider, usage), usage
 
     def build(
         self,
@@ -95,15 +85,12 @@ class AgentRuntime:
             )
 
         provider: LlmProvider
-        uid: str
         if provider_override is not None:
-            provider, uid = provider_override, ""      # 注入即短路，不解析模型（测试缝与内部调用同一入口）
-            # uid 留空串：window_for("") == 0 ⇒ 离线挂具的窗口天然是「未知」，前端显示「—」。
-            # 短路语义（注入替身绝不去读能力/模型配置）一个字都没改。
+            provider = provider_override      # 注入即短路，不解析模型（测试缝与内部调用同一入口）
         else:
-            uid = self._capability.effective_uid(agent_id)
-            provider = self._model_config.build_provider(uid)
-        provider, usage = self._metered_pair(provider, uid)
+            provider = self._model_config.build_provider(
+                self._capability.effective_uid(agent_id)
+            )
 
         pid = (project_id or "").strip()
         state: dict[str, Any] = self._capability.agent_state(agent_id)
@@ -118,7 +105,6 @@ class AgentRuntime:
                 kb=self._kb,
                 agent_id=agent_id,
                 project_id=pid,
-                usage=usage,
             )
             tools = registry.get_many(state["tool_ids"])
 
@@ -128,7 +114,6 @@ class AgentRuntime:
             provider=provider,
             tools=tools,
             orchestration=orchestration_for(spec.id),
-            usage=usage,
         )
 
     def _build_platform_agent(
@@ -153,13 +138,10 @@ class AgentRuntime:
         if not pid:
             raise ConfigNotFoundError("知识库助手必须先选择项目")
         provider: LlmProvider
-        uid: str
         if provider_override is not None:
-            provider, uid = provider_override, ""      # 注入即短路，不解析模型（同 build 口径）
+            provider = provider_override      # 注入即短路，不解析模型（同 build 口径）
         else:
-            uid = self._model_config.default_uid
-            provider = self._model_config.build_provider(uid)
-        provider, usage = self._metered_pair(provider, uid)
+            provider = self._model_config.build_provider(self._model_config.default_uid)
         if self._kb is not None:
             # 热挂载：knowledge junction 由 reme 实例首启创建；此处 best-effort 跑一次
             # status 把首启提前到装配期，令首轮 knowledge_search 实例就绪。
@@ -175,7 +157,6 @@ class AgentRuntime:
             kb=self._kb,
             agent_id=spec.id,
             project_id=pid,
-            usage=usage,
         )
         tools: list[AiTooler] = registry.get_many(list(spec.default_tool_ids))
         # 按需召回历史工具：只有拿到真实会话存储且 sid 为 sess_ 形态时才挂上——
@@ -184,14 +165,13 @@ class AgentRuntime:
             from aitester.adapters.tools.kb_tools import RecallSessionHistoryTool
 
             tools.append(RecallSessionHistoryTool(
-                store=session_store, session_id=session_id, usage=usage,
+                store=session_store, session_id=session_id,
             ))
         return AgentInstance(
             agent_id=spec.id,
             system_prompt=spec.prompt,
             provider=provider,
             tools=tools,
-            # 知识库助手把自己的 create_agent 编排层带进来（含计量折流），组合根不分支。
+            # 知识库助手把自己的 create_agent 编排层带进来，组合根不分支。
             orchestration=orchestration_for(spec.id),
-            usage=usage,
         )

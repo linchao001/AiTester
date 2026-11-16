@@ -112,16 +112,34 @@ class RunJournal:
         return [dict(r) for r in rows]
 
     def unfinished_runs(self) -> list[dict[str, Any]]:
+        """还没走到终态的 run：`running`（进程被杀）与 `pending`（正等人批）。
+
+        两者都要在启动时过一遍：前者要判 abandoned，后者要从检查点重建待批表——
+        漏掉 pending 就等于「重启后那张卡凭空消失」，用户的问题永远答不上。
+        """
         conn = self._connect()
         try:
             rows = conn.execute(
-                "SELECT run_id, session_id, agent_id, project_id, stage, started_at FROM run"
-                " WHERE status = 'running' AND user_id = ? ORDER BY started_at",
+                "SELECT run_id, session_id, agent_id, project_id, stage, started_at, status"
+                " FROM run WHERE status IN ('running', 'pending') AND user_id = ?"
+                " ORDER BY started_at",
                 (self._user_id,),
             ).fetchall()
         finally:
             conn.close()
         return [dict(r) for r in rows]
+
+    def get_run(self, run_id: str) -> dict[str, Any] | None:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT run_id, session_id, agent_id, project_id, stage, started_at,"
+                " ended_at, status FROM run WHERE run_id = ? AND user_id = ?",
+                (run_id, self._user_id),
+            ).fetchone()
+        finally:
+            conn.close()
+        return dict(row) if row is not None else None
 
     def delete_session(self, session_id: str) -> int:
         conn = self._connect()

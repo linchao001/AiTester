@@ -113,9 +113,6 @@ class ChatMessage:
     steps: list[dict[str, Any]] | None = None
     # 第 4 片：被停止的回答。老 jsonl 行没这个键 → from_dict 读缺省 False，零迁移
     stopped: bool = False
-    # 上下文管理第一片：本回合的上下文读数快照。老 jsonl 行没这个键 → from_dict 读缺省
-    # None，零迁移（与 stopped 同一先例）
-    context: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         # 顺序对齐 Reme 样例，其后是 AiTester 扩展；刻意不含 ts
@@ -129,7 +126,6 @@ class ChatMessage:
             "session_id": self.session_id,
             "steps": self.steps,
             "stopped": self.stopped,
-            "context": self.context,
         }
 
     @staticmethod
@@ -148,7 +144,6 @@ class ChatMessage:
             if ts > 0 and not created_at:
                 created_at = _iso_from_ms(ts)
         steps = raw.get("steps")
-        raw_context = raw.get("context")
         return ChatMessage(
             role=role,
             content=str(raw.get("content") or ""),
@@ -160,7 +155,6 @@ class ChatMessage:
             session_id=str(raw.get("session_id") or ""),
             steps=steps if isinstance(steps, list) else None,
             stopped=raw.get("stopped") is True,   # 只认真 True，脏数据不伪装成被停止
-            context=raw_context if isinstance(raw_context, dict) else None,
         )
 
 
@@ -363,7 +357,6 @@ class SessionStore:
         content: str,
         steps: list[dict[str, Any]] | None = None,
         stopped: bool = False,
-        context: dict[str, Any] | None = None,
     ) -> None:
         path = self._path(session_id)
         created_at = _now_iso()
@@ -378,7 +371,7 @@ class SessionStore:
                 role=role, content=content, ts=ts,
                 name=role, id=_new_message_id(), created_at=created_at,
                 agent_id=agent_id, session_id=session_id,
-                steps=steps or None, stopped=stopped, context=context,
+                steps=steps or None, stopped=stopped,
             ).to_dict()
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as fh:
