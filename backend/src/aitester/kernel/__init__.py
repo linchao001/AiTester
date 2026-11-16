@@ -39,7 +39,7 @@ from aitester.kernel.events import (
     trace_of,
     wait_event,
 )
-from aitester.kernel.fold import FoldState, Signal, fold
+from aitester.kernel.fold import EventSink, FoldState, Signal, fold
 from aitester.kernel.gate import (
     ANSWER,
     APPROVE,
@@ -61,6 +61,7 @@ from aitester.kernel.orchestration import (
     Translator,
     bind,
     hosts_stages,
+    stage_of,
     stream_events,
 )
 from aitester.kernel.react import (
@@ -86,6 +87,7 @@ from aitester.kernel.runtime import (
 )
 from aitester.kernel.state import AgentState, StageState, round_no, unanswered
 from aitester.kernel.subgraph import (
+    ContextPolicy,
     StagePlanner,
     StageRegistry,
     StageSpec,
@@ -102,9 +104,11 @@ __all__ = [
     "CALL",
     "DELTA",
     "DETAIL_MAX",
+    "ContextPolicy",
     "DISK_STEP_KEYS",
     "DRAFT",
     "DRAFT_KINDS",
+    "EventSink",
     "FINISH",
     "FINISH_KEYS",
     "FoldState",
@@ -159,6 +163,7 @@ __all__ = [
     "run_graph",
     "step_event",
     "steps_for_disk",
+    "stage_of",
     "stream_events",
     "stream_graph",
     "stream_round",

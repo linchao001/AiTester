@@ -226,6 +226,18 @@ class StrictProvider(ScriptProvider):
         return super().invoke_messages(messages)
 
 
+class _RecordingStrict(StrictProvider):
+    """协议校验 + 记录每次喂给模型的消息表（子图 messages 隔离后的外部观测口）。"""
+
+    def __init__(self, script: list[AIMessage]) -> None:
+        super().__init__(script)
+        self.calls: list[list] = []
+
+    def invoke_messages(self, messages):
+        self.calls.append(list(messages))
+        return super().invoke_messages(messages)
+
+
 def test_graph_compiles_with_the_shared_checkpointer(tmp_path: Path) -> None:
     """P3：无 checkpointer 时 interrupt 静默通过 = 假执法。「装了、而且装的是单例」钉成回归锁。"""
     graph = build_agent_graph(MockProvider(), [])
@@ -331,24 +343,22 @@ def test_rejected_call_keeps_its_slot_and_gets_a_rejection(tmp_path: Path) -> No
     """
     from langchain_core.messages import ToolMessage
     counter = _Counting()
-    # 一条批准 + 一条拒绝：批准的 c2 真跑，拒绝的 c1 留在清单里并收到 error
-    provider = ScriptProvider([
+    # 一条批准 + 一条拒绝：批准的 c2 真跑，拒绝的 c1 留在清单里并收到 error。
+    # 子图 messages 已隔离，外部读不到内部流水——改从 provider 收到的最终消息序列验证，
+    # 并用 StrictProvider 顺带把「每个 tool_call 都有结果」的协议钉住。
+    provider = _RecordingStrict([
         _calls(("c1", "write", _outside("bad.md")), ("c2", "write", _outside("good.md"))),
         AIMessage(content="一个写了一个没写"),
     ])
     ctx = _gate_ctx(tmp_path, "strict")
     tools = _project_tools(tmp_path, counter)
-    # 另装一个图只为了读状态：checkpointer 是进程级单例（Task 2），同 thread_id 读得到同一份
-    graph = build_agent_graph(provider, tools)
     args = dict(build=build_agent_graph, provider=provider, tools=tools,
                 messages=[HumanMessage(content="并行两个")], thread_id="r7", gate=ctx)
     list(stream_graph(**args))                                   # 挂起在 c1
     list(stream_graph(resume=decision_from({"decision": REJECT}), **args))    # 拒 c1 → 挂起在 c2
     list(stream_graph(resume=decision_from({"decision": APPROVE}), **args))   # 批 c2 → 执行
-    msgs = _thread_state(graph, "r7").values["messages"]
-    original = msgs[1]                                           # 脚本第一轮那条 AIMessage
-    assert isinstance(original, AIMessage)
-    asserted = [m for m in msgs if isinstance(m, AIMessage) and m.id == original.id]
+    msgs = provider.calls[-1]                                    # 最终那次模型调用的完整入参
+    asserted = [m for m in msgs if isinstance(m, AIMessage) and m.tool_calls]
     assert len(asserted) == 1                                    # 一条，不追加副本
     assert [c["id"] for c in asserted[0].tool_calls] == ["c1", "c2"]   # 清单原样完整
     # 批准的 c2 执行后也有 ToolMessage（成功结果）：合成拒绝按 status=="error" 筛，
@@ -406,20 +416,19 @@ def test_remember_lands_only_after_the_whole_loop(tmp_path: Path) -> None:
     """位置匹配的下标钉死：中途落记住表会让后一条继承前一条的决策（Critical 回归锁）。"""
     from langchain_core.messages import ToolMessage
     counter = _Counting()
-    provider = ScriptProvider([
+    provider = _RecordingStrict([
         _calls(("c1", "write", _outside("a.md")), ("c2", "write", _outside("b.md"))),
         AIMessage(content="一个记住一个拒绝"),
     ])
     ctx = _gate_ctx(tmp_path, "strict")
     tools = _project_tools(tmp_path, counter)
-    graph = build_agent_graph(provider, tools)
     args = dict(build=build_agent_graph, provider=provider, tools=tools,
                 messages=[HumanMessage(content="并行两个")], thread_id="r9", gate=ctx)
     list(stream_graph(**args))                              # 挂起在 c1
     list(stream_graph(resume=decision_from({"decision": APPROVE, "remember": True}), **args))
     assert counter.writes == []                              # 批 c1 并记住 → 挂起在 c2，一条都没执行
     list(stream_graph(resume=decision_from({"decision": REJECT}), **args))
-    msgs = _thread_state(graph, "r9").values["messages"]
+    msgs = provider.calls[-1]                                # 最终那次模型调用的完整入参
     rejected = [m for m in msgs if isinstance(m, ToolMessage) and m.status == "error"]
     assert [m.tool_call_id for m in rejected] == ["c2"]      # 拒绝必须落在 c2 自己头上
     assert counter.writes == [str(resolve_path(str(tmp_path), "a.md"))]   # b.md 一个字都没写
@@ -479,8 +488,10 @@ def test_wait_event_strict_keys_and_pending_finish(tmp_path: Path) -> None:
     events = list(stream_graph(build_agent_graph, provider, shell,
                                [HumanMessage(content="跑命令")], thread_id="w2", gate=ctx))
     wait = [e for e in events if e["type"] == "wait"][0]
+    # 宿主路径（case_design 有两条子图）多一个 stage 键；六键授权载荷本身一字不动
     assert sorted(wait) == sorted(["type", "call_id", "tool", "action", "target",
-                                   "command", "cwd"])
+                                   "command", "cwd", "stage"])
+    assert wait["stage"] == "converse"
     assert wait["call_id"] == "c1" and wait["tool"] == "pwsh"
     assert wait["command"] == "pytest -q"                  # 批准前必须看全
     assert wait["cwd"] == "D:/elsewhere"

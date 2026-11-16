@@ -4,7 +4,7 @@
 - 子图登记表 `StageRegistry`（增删子图只改登记，不动内核）；
 - 调度器 `planner`（父状态 → 下一个子图名，空表示收尾），默认实现读 `next_hint`；
 - 父状态 `StageState` 留两个协商位：`next_hint`（调度器写、子图读）与
-  `stage_output`（子图写总结、调度器据此做下一跳）。
+  `reply`（子图交回的正文出口）。
 
 **一条子图时退化成直连**：父图不参与、namespace 为空、事件形状与单图路径逐字相同——
 所以「今天只有一个子图」不会被宿主这层结构污染，「明天多出第三个」也不需要改调用方。
@@ -15,9 +15,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
@@ -33,16 +34,31 @@ StagePlanner = Callable[[StageState], str | None]
 
 
 @dataclass(frozen=True)
+class ContextPolicy:
+    """一条子图声明的上下文装配策略。
+
+    目前只表达「本子图自己的规程」：react 子图用它生成每次模型调用的 system 视图，
+    自定义工作流子图（如 clarify）把它交给自己的模型调用。历史裁剪这类策略要加时
+    也加在这里，不要另起一层平行结构。
+    """
+
+    system: str = ""
+
+
+@dataclass(frozen=True)
 class StageSpec:
     """一条子图的登记项。
 
     `description` 不参与拓扑，也不参与默认调度——它是留给「模型选下一步」那类调度器的
     可见信息，让换成监督式时不必再回来改登记表。
+    `context` 是这条子图的上下文契约：谁想知道「这条子图的提示词是什么」只读这里，
+    不必去翻它的 build 实现。
     """
 
     name: str
     build: GraphBuilder
     description: str = ""
+    context: ContextPolicy = field(default_factory=ContextPolicy)
 
 
 class StageRegistry:
@@ -108,11 +124,28 @@ def build_stage_graph(
     plan = planner or hint_planner(registry)
 
     def plan_node(state: StageState) -> dict[str, Any]:
-        target = plan(state) or ""
+        messages = list(state.get("messages") or [])
+        updates: dict[str, Any] = {"next_hint": "", "stage_started": True}
+        # 刚跑完一条子图：它交回的正文转成公共区的一条 assistant 消息。
+        # 即使为空也要转——尾条类型是监督者判断「新回合还是接力」的依据。
+        if state.get("stage_target"):
+            messages = [*messages, AIMessage(content=str(state.get("reply") or ""))]
+            updates["messages"] = [messages[-1]]
+            updates["reply"] = ""
+        if messages and isinstance(messages[-1], HumanMessage):
+            # 新回合入口：把用户这句话投给需要纯文本输入的子图。
+            updates["request"] = str(messages[-1].content or "")
+        # 传给调度器的是「处理后的消息视图」，但不能提前清掉 next_hint / stage_target：
+        # 它们是子图刚写下的接力信息，清早了就会被误判成「没给下一跳」。
+        view = {**state, "messages": messages}
+        if "request" in updates:
+            view["request"] = updates["request"]
+        target = plan(view) or ""
         if target and registry.get(target) is None:
             # 静默回退会让「子图改名忘了同步 next_hint」变成默默少跑一步，这里必须响亮。
             raise ValueError(f"未知子图「{target}」，可选：{'/'.join(registry.names)}")
-        return {"next_hint": "", "stage_started": True, "stage_target": target}
+        updates["stage_target"] = target
+        return updates
 
     def route(state: StageState) -> str:
         return str(state.get("stage_target") or END)

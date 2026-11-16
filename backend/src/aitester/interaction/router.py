@@ -123,8 +123,12 @@ def _draft_frame(artifact: Any) -> str | None:
 
 def _step_payload(step: dict[str, Any]) -> dict[str, Any]:
     # steps 严格构造、不做逐条容错：事件恒为本轮 stream_graph 新产物，畸形即装配 bug，须响亮失败
-    return StepInfo(tool=step["tool"], ok=step["ok"], round=step["round"],
-                    detail=step["detail"]).model_dump()
+    payload = StepInfo(tool=step["tool"], ok=step["ok"], round=step["round"],
+                       detail=step["detail"]).model_dump()
+    # 归属只在有子图时附加：单图路径的帧形状保持逐字不变，stage 为空串绝不外泄
+    if step.get("stage"):
+        payload["stage"] = str(step["stage"])
+    return payload
 
 
 def _stream_response(runs: RunRegistry, run_id: str, session_id: str,
@@ -168,8 +172,6 @@ def _stream_response(runs: RunRegistry, run_id: str, session_id: str,
                             "session_id": event["session_id"],
                             "title": event["title"],
                             "stopped": event["stopped"],
-                            # 上下文读数快照：严格取键（缺键即 KeyError，与其余字段同口径）
-                            "context": event["context"],
                         })
                     else:                                   # delta / call
                         yield _frame(kind, {k: v for k, v in event.items() if k != "type"})
@@ -286,8 +288,7 @@ def _pending_info(entry) -> PendingRunInfo:
         run_id=entry.run_id, session_id=entry.session_id,
         perm_mode=entry.perm_mode, prefix=entry.prefix_text,
         created_at=entry.created_at,
-        steps=[StepInfo(tool=s["tool"], ok=s["ok"], round=s["round"], detail=s["detail"])
-               for s in entry.steps],
+        steps=[_step_payload(s) for s in entry.steps],
         waiting=[PendingCallInfo(**c) for c in entry.waiting()],
         decided=[PendingDecidedCall(**d) for d in entry.decided])
 

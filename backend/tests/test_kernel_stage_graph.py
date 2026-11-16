@@ -8,12 +8,13 @@ case_design 现在已经登记两条子图（`converse` / `clarify`），宿主�
 from __future__ import annotations
 
 from functools import partial
-from typing import Any
+from typing import Annotated, Any, TypedDict
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
+from langgraph.graph.message import add_messages
 
 from aitester.agents.case_design import (
     CASE_DESIGN_ORCHESTRATION,
@@ -65,6 +66,54 @@ def _run(orchestration, provider: Any = None, messages: list | None = None):
     messages = messages if messages is not None else [HumanMessage(content="开始")]
     # 检查点是进程单例：每条用例一个新线程，免得继承上一条的 stage_started / messages
     return list(orchestration.stream(provider, [], messages, thread_id=new_thread_id()))
+
+
+def test_private_messages_do_not_leak_to_the_next_stage() -> None:
+    """子图工作间隔离：上一条子图产生的工具流水，下一条子图看不到。"""
+
+    class _PrivateState(TypedDict):
+        messages: Annotated[list, add_messages]
+        reply: str
+        next_hint: str
+
+    class _PrivateIn(TypedDict, total=False):
+        pass
+
+    class _PrivateOut(TypedDict, total=False):
+        reply: str
+        next_hint: str
+
+    def build_private(provider: Any, tools: list) -> Any:
+        def node(state: _PrivateState) -> dict[str, Any]:
+            return {
+                "messages": [
+                    HumanMessage(content="私有起点"),
+                    AIMessage(content="私有中间话"),
+                    ToolMessage(content="工具秘密", tool_call_id="c1", name="read"),
+                ],
+                "reply": "A 的对外回复",
+                "next_hint": "converse",
+            }
+
+        graph = StateGraph(_PrivateState, input_schema=_PrivateIn, output_schema=_PrivateOut)
+        graph.add_node("work", node)
+        graph.add_edge(START, "work")
+        graph.add_edge("work", END)
+        return graph.compile()
+
+    registry = StageRegistry()
+    registry.add(StageSpec("prepare", build_private))
+    registry.add(StageSpec("converse", build_react_graph))
+    orchestration = react_orchestration(
+        partial(build_stage_graph, registry=registry), subgraphs=True,
+    )
+    provider = ScriptedProvider([AIMessage(content="B 的最终回复")])
+    events = _run(orchestration, provider=provider)
+
+    assert events[-1]["reply"] == "B 的最终回复"
+    seen = provider.calls[0]                          # 第二条子图真正看到的上下文
+    assert not any(isinstance(m, ToolMessage) for m in seen)
+    assert [m.content for m in seen] == ["开始", "A 的对外回复"]   # 只有公共对话
 
 
 def test_case_design_has_two_stages_and_a_supervisor() -> None:
@@ -122,8 +171,9 @@ def test_two_stages_chain_by_next_hint_and_stream_child_custom() -> None:
     finish = events[-1]
     assert finish["reply"] == "[b] 收尾"            # 后写的非工具轮正文覆盖
     assert finish["tool_traces"] == []              # 只声明了调用、没有工具落地
-    assert "stage_output" not in finish             # 子图没写总结就不加键
-    assert set(finish) == set(FINISH_KEYS) | {"type"}
+    # 宿主路径多一个 stage 键（终帧归到最后干活的子图）；其余键集与单图逐字相同
+    assert set(finish) == set(FINISH_KEYS) | {"type", "stage"}
+    assert finish["stage"] == "converse"
 
 
 def test_supervisor_planner_can_override_child_hint() -> None:

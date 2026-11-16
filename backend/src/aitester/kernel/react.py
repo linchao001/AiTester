@@ -12,6 +12,7 @@ from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
     BaseMessage,
+    RemoveMessage,
     SystemMessage,
 )
 from langchain_core.runnables import RunnableConfig
@@ -24,7 +25,13 @@ from aitester.adapters.llm import LlmProvider
 from aitester.adapters.tools.base import AiTooler
 from aitester.kernel.gate import GateItem, gate_of, make_gate_node
 from aitester.kernel.runtime import RunControl, control_of, get_checkpointer
-from aitester.kernel.state import AgentState, round_no, unanswered
+from aitester.kernel.state import (
+    AgentState,
+    ReactInput,
+    ReactOutput,
+    round_no,
+    unanswered,
+)
 
 GatePlanner = Callable[[list[dict[str, Any]], Any], list[GateItem]]
 
@@ -108,31 +115,43 @@ def build_react_graph(
             return messages
         return [SystemMessage(content=system_prompt), *messages]
 
-    if not tools:
-        def answer_node(state: AgentState, config: RunnableConfig) -> dict[str, list[BaseMessage]]:
-            return {"messages": [stream_round(
-                provider, view(state["messages"]), round_no(state["messages"]), control_of(config)
-            )]}
+    def exit_node(state: AgentState) -> dict[str, list]:
+        """退出前清空私有流水：父图只会收到空 messages，正文走 reply。"""
+        return {"messages": [RemoveMessage(id=m.id) for m in state["messages"]]}
 
-        plain = StateGraph(AgentState)
+    if not tools:
+        def answer_node(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+            message = stream_round(
+                provider, view(state["messages"]), round_no(state["messages"]), control_of(config)
+            )
+            return {"messages": [message], "reply": str(message.content or "")}
+
+        plain = StateGraph(AgentState, input_schema=ReactInput, output_schema=ReactOutput)
         plain.add_node("agent", answer_node)
+        plain.add_node("exit", exit_node)
         plain.add_edge(START, "agent")
-        plain.add_edge("agent", END)
+        plain.add_edge("agent", "exit")
+        plain.add_edge("exit", END)
         return plain.compile(checkpointer=get_checkpointer())
 
     tool_node = ToolNode(tools, handle_tool_errors=tool_error_message)
     bound = provider.bind_tools(tools)
 
-    def agent_node(state: AgentState, config: RunnableConfig) -> dict[str, list[BaseMessage]]:
-        return {"messages": [stream_round(
+    def agent_node(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+        message = stream_round(
             bound, view(state["messages"]), round_no(state["messages"]), control_of(config)
-        )]}
+        )
+        out: dict[str, Any] = {"messages": [message]}
+        if not message.tool_calls:
+            # 只有「无工具轮」才是对外正文：工具轮的中间话不进 reply（与折流同口径）。
+            out["reply"] = str(message.content or "")
+        return out
 
     def should_continue(state: AgentState) -> str:
         last = state["messages"][-1]
         if isinstance(last, AIMessage) and last.tool_calls:
             return "gate"
-        return END
+        return "exit"
 
     def tools_node(state: AgentState, config: RunnableConfig) -> Any:
         """只把没答过的调用交给 ToolNode——它自己会跑清单里的每一条（实测不过滤）。
@@ -148,13 +167,15 @@ def build_react_graph(
         return tool_node.invoke(
             {"messages": [*messages[:idx], trimmed, *messages[idx + 1:]]}, config)
 
-    graph = StateGraph(AgentState)
+    graph = StateGraph(AgentState, input_schema=ReactInput, output_schema=ReactOutput)
     graph.add_node("agent", agent_node)
     gate_node = make_gate_node(gate_of, gate_planner) if gate_planner else _passthrough_gate
     graph.add_node("gate", gate_node)
     graph.add_node("tools", tools_node)
+    graph.add_node("exit", exit_node)
     graph.add_edge(START, "agent")
-    graph.add_conditional_edges("agent", should_continue, {"gate": "gate", END: END})
+    graph.add_conditional_edges("agent", should_continue, {"gate": "gate", "exit": "exit"})
+    graph.add_edge("exit", END)
     graph.add_conditional_edges("gate", route_after_gate, {"tools": "tools", "agent": "agent"})
     graph.add_edge("tools", "agent")
     return graph.compile(checkpointer=get_checkpointer())

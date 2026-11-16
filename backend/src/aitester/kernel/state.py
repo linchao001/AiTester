@@ -17,21 +17,46 @@ from typing_extensions import TypedDict
 
 
 class AgentState(TypedDict):
+    """子图私有状态：`messages` 只在本子图内累积，`reply` 是唯一交给父图的正文。"""
+
     messages: Annotated[list[BaseMessage], add_messages]
+    reply: str
+
+
+class ReactInput(TypedDict, total=False):
+    """react 子图的输入端口：父图只投喂对话，不共享内部工具流水。"""
+
+    messages: list[BaseMessage]
+
+
+class ReactOutput(TypedDict, total=False):
+    """react 子图的输出端口。
+
+    `messages` 必须保留在输出端口里：langgraph 在 `subgraphs=True` 时按输出 schema 过滤
+    节点更新，剔掉它会把 tool 更新整段过滤成 None（step/draft 全部丢失）。子图在退出节点
+    里删除全部私有消息，所以最终合并回父图的 `messages` 是空列表，不会泄漏。
+    """
+
+    messages: list[BaseMessage]
+    reply: str
 
 
 class StageState(TypedDict):
-    """多子图宿主的父状态。
+    """多子图宿主的父状态（公共区）。
 
+    `messages` 只放对外对话：本轮用户输入 + 各子图交回的最终回复；
+    `request` 是本轮用户这句话（给需要纯文本输入的子图）；
+    `reply` 是子图交回的正文出口，由宿主在回到中枢时转成一条 AIMessage。
     `next_hint` 由调度器写入、由子图之后读；`stage_target` 是上一次真正跑了哪个子图
-    （调度器据此实现「监督式」动态选择）；`stage_output` 留给子图写总结，供下一步决策。
+    （调度器据此实现「监督式」动态选择）。
     """
 
     messages: Annotated[list[BaseMessage], add_messages]
+    request: str
+    reply: str
     next_hint: str
     stage_started: bool
     stage_target: str
-    stage_output: str
 
 
 def round_no(messages: list[BaseMessage]) -> int:

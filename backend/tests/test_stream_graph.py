@@ -118,7 +118,8 @@ def test_run_graph_is_a_fold_over_stream_events(tmp_path: Path) -> None:
                        [HumanMessage(content="写文件")])
     assert folded["reply"] == "已写入"
     assert [t["tool"] for t in folded["tool_traces"]] == ["write"]
-    assert set(folded["tool_traces"][0]) == {"tool", "result", "ok", "round", "detail"}
+    # 宿主路径（双子图）的轨迹多一个 stage 归属键；其余键集逐字不变
+    assert set(folded["tool_traces"][0]) == {"tool", "result", "ok", "round", "detail", "stage"}
     assert folded["drafts"] == []
 
 

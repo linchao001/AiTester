@@ -83,7 +83,11 @@ def make_gate_node(
     """
 
     def gate_node(state: dict, config: RunnableConfig) -> dict[str, list]:
-        last = state["messages"][-1]
+        messages = state.get("messages") or []
+        if not messages:
+            # 没有待批的消息（例如空需求直接收尾）：闸门无事可做，不是错误。
+            return {"messages": []}
+        last = messages[-1]
         if not isinstance(last, AIMessage) or not last.tool_calls:
             return {"messages": []}
         ctx = lookup(config)

@@ -78,6 +78,29 @@ def _slice(raw: Any) -> tuple[str, str, Any]:
     return "", raw[0], raw[1]
 
 
+def stage_of(namespace: tuple[str, ...]) -> str:
+    """从 `subgraphs=True` 的 namespace 取子图名。
+
+    实测形状是 `('stage_a:83fb5c77-76d9-…',)`：`节点名:checkpoint_id`。
+    只取第一段、剥掉第一个冒号后的部分——嵌套子图的内层 namespace 不是「哪个子图在干活」，
+    而父层那种空 namespace 已经在上游被丢掉了。
+    """
+    if not namespace:
+        return ""
+    return str(namespace[0]).split(":", 1)[0]
+
+
+def _with_stage(signal: Signal, stage: str) -> Signal:
+    """把子图名并进信号载荷：折流之后每个事件都带着「谁干的」，日志与前端都靠它分组。
+
+    单图路径 stage 恒为空，信号原样返回——那条路的键集不能因为这次改动多出一个键。
+    """
+    if not stage:
+        return signal
+    kind, payload = signal
+    return kind, {**payload, "stage": stage}
+
+
 def stream_events(
     build: GraphBuilder,
     provider: LlmProvider,
@@ -129,8 +152,10 @@ def stream_events(
         # 只收子层就不会重复计轨迹、重复挂起。
         if nested and not namespace:
             continue
+        # namespace 正是「哪个子图在干活」，不能和父层包裹一起丢掉
+        stage = stage_of(namespace)
         for signal in translator(mode, payload):
-            yield from state.feed(signal)
+            yield from state.feed(_with_stage(signal, stage))
             if signal[0] == "stopped":
                 halted = True
                 break
@@ -149,7 +174,7 @@ def bind(
 ) -> Orchestration:
     """把一个拓扑构建器与一个 translator 工厂绑成编排层。
 
-    形参与两套流对齐（`usage` 也接住），services 才能不分叉地调同一个入口。
+    形参与两套流对齐，services 才能不分叉地调同一个入口。
     """
 
     def stream(
@@ -161,12 +186,11 @@ def bind(
         thread_id: str = "",
         gate: Any = None,
         resume: Any = None,
-        usage: Any = None,
     ) -> Iterator[dict[str, Any]]:
         return stream_events(
             build, provider, tools, messages,
             stream_mode=stream_mode,
-            translator=make_translator(control=control, usage=usage),
+            translator=make_translator(control=control),
             control=control, thread_id=thread_id, gate=gate, resume=resume,
             subgraphs=subgraphs,
         )
