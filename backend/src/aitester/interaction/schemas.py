@@ -74,6 +74,31 @@ class KbDraft(BaseModel):
         return self
 
 
+class RunInfo(BaseModel):
+    run_id: str
+    agent_id: str = ""
+    stage: str = ""
+    status: str = ""
+    started_at: int = 0
+    ended_at: int | None = None
+
+
+class RunsResponse(BaseModel):
+    runs: list[RunInfo]
+
+
+class RunEventInfo(BaseModel):
+    seq: int
+    stage: str = ""
+    type: str
+    payload: dict[str, Any]
+
+
+class JournalResponse(BaseModel):
+    run_id: str
+    events: list[RunEventInfo]
+
+
 class StepInfo(BaseModel):
     tool: str
     ok: bool

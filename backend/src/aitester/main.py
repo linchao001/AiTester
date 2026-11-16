@@ -13,6 +13,7 @@ from aitester.interaction.project_browse import router as project_browse_router
 from aitester.interaction.projects import router as projects_router
 from aitester.interaction.router import router
 from aitester.interaction.sessions import router as sessions_router
+from aitester.interaction.sessions import run_router
 from aitester.services import CapabilityConfigService, ChatService
 from aitester.services.agent_runtime import AgentRuntime
 from aitester.memory.reme import PersonalMemory, RemeMemoryManager
@@ -160,6 +161,7 @@ def create_app(
     application.include_router(projects_router)
     application.include_router(project_browse_router)
     application.include_router(sessions_router)
+    application.include_router(run_router)
     return application
 
 
