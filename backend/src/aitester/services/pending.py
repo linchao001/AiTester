@@ -175,6 +175,21 @@ class PendingRegistry:
         with self._lock:
             return self._remembered.setdefault(session_key, set())
 
+    def rebuild(self, entries: list[PendingEntry]) -> int:
+        """启动时从持久检查点 + 日志重建待批表：重启后那张卡还在，用户还能作答。
+
+        已存在同 run_id 的条目一律跳过：进程内新生成的 pending 优先，绝不被旧记录覆盖。
+        返回实际补入的条数（供启动日志报账）。
+        """
+        with self._lock:
+            added = 0
+            for entry in entries:
+                if entry.run_id in self._runs:
+                    continue
+                self._runs[entry.run_id] = entry
+                added += 1
+            return added
+
     def drop_session(self, session_id: str) -> list[PendingEntry]:
         """删会话级联（裁定 10 第三条）：返回被摘除的条目。
 

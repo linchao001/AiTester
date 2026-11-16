@@ -34,15 +34,19 @@ class RunJournal:
         return conn
 
     def open_run(self, run_id: str, session_id: str, agent_id: str,
-                 project_id: str, stage: str, started_at: int) -> None:
+                 project_id: str, stage: str, started_at: int,
+                 request: str = "") -> None:
+        """开卷。`request` 存本轮用户那句话：重启重建待批表要拿它重新装配图输入，
+        而 `PreparedRun` 是活的、不进数据库。"""
         conn = self._connect()
         try:
             with conn:
                 conn.execute(
                     "INSERT OR IGNORE INTO run"
-                    " (run_id, session_id, agent_id, project_id, stage, user_id, started_at)"
-                    " VALUES (?,?,?,?,?,?,?)",
-                    (run_id, session_id, agent_id, project_id, stage, self._user_id, started_at),
+                    " (run_id, session_id, agent_id, project_id, stage, user_id,"
+                    "  started_at, request) VALUES (?,?,?,?,?,?,?,?)",
+                    (run_id, session_id, agent_id, project_id, stage, self._user_id,
+                     started_at, request),
                 )
         finally:
             conn.close()
@@ -120,7 +124,8 @@ class RunJournal:
         conn = self._connect()
         try:
             rows = conn.execute(
-                "SELECT run_id, session_id, agent_id, project_id, stage, started_at, status"
+                "SELECT run_id, session_id, agent_id, project_id, stage, started_at,"
+                "       status, request"
                 " FROM run WHERE status IN ('running', 'pending') AND user_id = ?"
                 " ORDER BY started_at",
                 (self._user_id,),
@@ -134,7 +139,8 @@ class RunJournal:
         try:
             row = conn.execute(
                 "SELECT run_id, session_id, agent_id, project_id, stage, started_at,"
-                " ended_at, status FROM run WHERE run_id = ? AND user_id = ?",
+                "       ended_at, status, request"
+                " FROM run WHERE run_id = ? AND user_id = ?",
                 (run_id, self._user_id),
             ).fetchone()
         finally:

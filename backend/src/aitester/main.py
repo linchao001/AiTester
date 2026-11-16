@@ -1,5 +1,7 @@
 from contextlib import asynccontextmanager
+import logging
 from pathlib import Path
+import time
 
 from fastapi import FastAPI
 
@@ -23,6 +25,59 @@ from aitester.services.session_locator import SessionLocator
 from aitester.storage import FileJsonConfigRepository
 
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+
+logger = logging.getLogger(__name__)
+
+
+def _recover_unfinished_runs(
+    journals: ProjectJournals,
+    projects: ProjectService,
+    chat_service: ChatService,
+) -> None:
+    """启动重建：把上次进程留下的 run 收个尾，让重启后仍能续上等人批的那张卡。
+
+    两种 unfinished 分开处理：
+    - **检查点里有中断载荷** → 真的挂在等人批。重新 prepare 出 `PreparedRun`，
+      以原地条目补进待批表；用户刷新页面就能看到那张卡并作答。
+    - **没有中断载荷** → 跑到一半进程被杀。图状态已不完整，续不了，标 `abandoned`，
+      免得每轮启动都白试一次。
+
+    任何一个项目/run 出错都只留日志：启动阶段不能让一条坏记录把整个服务拦下。
+    """
+    for project in projects.list_projects():
+        pid = str(project.get("id") or "")
+        if not pid:
+            continue
+        try:
+            journal = journals.journal_for(pid)
+            unfinished = journal.unfinished_runs()
+        except Exception:
+            logger.warning("启动重建：项目 %s 的日志不可读，跳过", pid, exc_info=True)
+            continue
+        for row in unfinished:
+            run_id = str(row.get("run_id") or "")
+            try:
+                interrupted, waiting = journals.pending_checkpoint(pid, run_id)
+                if not interrupted:
+                    journal.close_run(run_id, "abandoned", int(time.time() * 1000))
+                    continue
+                prepared = chat_service.prepare(
+                    str(row.get("session_id") or ""),
+                    str(row.get("request") or ""),
+                    str(row.get("agent_id") or ""),
+                    pid,
+                )
+                chat_service.rebuild_pending(
+                    run_id=run_id, prepared=prepared,
+                    prefix=str(row.get("request") or ""),
+                    waiting=waiting,
+                )
+            except Exception:
+                logger.warning("启动重建：run %s 无法恢复，标为 abandoned", run_id, exc_info=True)
+                try:
+                    journal.close_run(run_id, "abandoned", int(time.time() * 1000))
+                except Exception:
+                    pass
 
 
 def create_app(
@@ -62,6 +117,8 @@ def create_app(
     async def lifespan(_: FastAPI):
         memory.start()
         try:
+            _recover_unfinished_runs(
+                journals, project_config, application.state.chat_service)
             yield
         finally:
             memory.close_all()

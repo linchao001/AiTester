@@ -53,3 +53,24 @@ class ProjectJournals:
             saver = SqliteSaver(self._path(project_id))
             self._savers[project_id] = saver
             return saver
+
+    def pending_checkpoint(self, project_id: str, run_id: str) -> tuple[bool, list[dict]]:
+        """该 run 在检查点里是否还有中断载荷，以及那些载荷本身。
+
+        启动重建靠它区分两种 unfinished：真挂着等批（有中断）与跑到一半被杀（没有）——
+        后者没法续，只能标 abandoned。载荷返回出去是为了把待批队列也恢复出来：
+        没有队列，`resume_stream` 会判成「无决策可喂」而永远 400。
+        """
+        tuple_ = self.saver_for(project_id).get_tuple(
+            {"configurable": {"thread_id": run_id}})
+        if tuple_ is None:
+            return False, []
+        values: list[dict] = []
+        for _, channel, value in (tuple_.pending_writes or []):
+            if channel != "__interrupt__":
+                continue
+            for item in value if isinstance(value, list) else [value]:
+                payload = getattr(item, "value", None)
+                if isinstance(payload, dict):
+                    values.append(payload)
+        return bool(values), values

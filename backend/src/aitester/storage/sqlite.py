@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS run (
     user_id    TEXT NOT NULL DEFAULT 'local',
     started_at INTEGER NOT NULL,
     ended_at   INTEGER,
-    status     TEXT NOT NULL DEFAULT 'running'
+    status     TEXT NOT NULL DEFAULT 'running',
+    request    TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_run_session ON run (user_id, session_id, started_at);
 

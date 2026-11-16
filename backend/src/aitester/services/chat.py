@@ -295,12 +295,18 @@ class ChatService:
         )
 
     def _persist(
-        self, prepared: PreparedRun, reply: str, steps: list[dict[str, Any]], stopped: bool
+        self, prepared: PreparedRun, reply: str, steps: list[dict[str, Any]], stopped: bool,
+        run_id: str = "",
     ) -> None:
-        """终态落盘：用户句 + assistant 句（带 steps/stopped）+ 仓储快照，顺序与迁移前一致。"""
+        """终态落盘：用户句 + assistant 句（带 steps/stopped）+ 仓储快照，顺序与迁移前一致。
+
+        `run_id` 挂在 assistant 行上：前端凭它回放这次 run 的完整过程
+        （finish.reply 只留最后一个子图的正文，多子图的中间结论只在运行日志里）。
+        """
         prepared.memory.save(prepared.key, "user", prepared.message)
+        # run_id 只挂 assistant 行：用户那句不产出过程，挂上去会让回放多出一次空 run
         prepared.memory.save(prepared.key, "assistant", reply,
-                             steps=steps, stopped=stopped)
+                             steps=steps, stopped=stopped, run_id=run_id)
         self.repo.put(f"session:{prepared.key}",
                       {"session_id": prepared.key, "last_reply": reply})
         # 平台智能体（kb_assistant）即使已绑项目也不写 Reme 个人记忆
@@ -347,7 +353,7 @@ class ChatService:
             try:
                 self.journals.journal_for(prepared.project_id).open_run(
                     thread_id, prepared.session_id, prepared.agent_id,
-                    prepared.project_id, "", _now_ms(),
+                    prepared.project_id, "", _now_ms(), request=prepared.message,
                 )
             except Exception:
                 logger.warning("开卷失败，本轮不记账：run=%s", thread_id, exc_info=True)
@@ -427,7 +433,7 @@ class ChatService:
                      if hung else str(outcome["reply"]))
             stopped = True if hung else bool(outcome["stopped"])
             disk_steps = _steps_for_disk(outcome, steps)
-            self._persist(prepared, reply, disk_steps, stopped)
+            self._persist(prepared, reply, disk_steps, stopped, run_id=thread_id)
             self._close_run(prepared, thread_id, "stopped" if stopped else "done")
             # 对外始终无 result：有 traces 时从 disk 剥离；否则沿用收集期的 public steps
             public = (
@@ -473,6 +479,7 @@ class ChatService:
                     base_prefix + (visible[max(visible)] if visible else ""),
                     _steps_for_disk(outcome, steps),
                     stopped=True,
+                    run_id=thread_id,
                 )
             # 断开 == 停止（第 4 片同语义）：留下的条目一律作废，线程也不再等批准
             self._release(thread_id, entry, prepared.project_id)
@@ -575,6 +582,33 @@ class ChatService:
         """问答卡的作答：与 approve 同路——只登记，续跑仍由 resume_stream 触发。"""
         self.pending.answer_text(run_id, call_id, answers)
 
+    def rebuild_pending(self, run_id: str, prepared: PreparedRun, prefix: str,
+                        waiting: list[dict[str, Any]] | None = None) -> bool:
+        """启动重建：把一个仍挂在检查点里的人批 run 补回待批表。
+
+        条目形状与挂起时 `_hold` 造的一致（run_id 与 thread_id 同值），所以续跑走的还是
+        同一条 `resume_stream`，不需要第二套恢复路径。已存在则跳过，不覆盖进程内新条目。
+
+        `waiting` 必须从检查点的中断载荷恢复：队列空则 `resume_stream` 判成
+        「无决策可喂」，那张卡永远答不了。形状与 `_fold_turn` 收集时同款——问答卡带
+        `kind`，授权卡是六键。
+        """
+        if self.pending.peek(run_id) is not None:
+            return False
+        queue: list[dict[str, Any]] = []
+        for payload in waiting or []:
+            if _is_ask(payload):
+                queue.append({"kind": _ASK, **{k: payload[k] for k in _ASK_KEYS}})
+            else:
+                queue.append({k: payload[k] for k in _WAIT_KEYS})
+        return bool(self.pending.rebuild([PendingEntry(
+            run_id=run_id, thread_id=run_id, prepared=prepared,
+            perm_mode=prepared.perm_mode, project_id=prepared.project_id,
+            project_dir=prepared.project_dir, session_key=prepared.key,
+            session_id=prepared.session_id, agent_id=prepared.agent_id,
+            prefix_text=prefix, steps=[], queue=queue,
+        )]))
+
     def cancel_pending(self, run_id: str) -> bool:
         """待批期间的停止（裁定 10 第二条）：原子摘除 → 以已投递前缀落 stopped 行 → 线程收摊。
 
@@ -584,7 +618,8 @@ class ChatService:
         if entry is None:
             return False
         # 同断开分支：这条路径没有 done 帧，快照只进磁盘那一行（返回值弃掉是有意的）
-        self._persist(entry.prepared, entry.prefix_text, entry.steps, True)
+        self._persist(entry.prepared, entry.prefix_text, entry.steps, True,
+                      run_id=entry.thread_id)
         self._release(entry.thread_id, None, entry.project_id)
         self._close_run(entry.prepared, entry.thread_id, "stopped")
         return True
