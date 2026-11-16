@@ -36,8 +36,16 @@ class FileJsonConfigRepository:
 
     def save(self, config: dict[str, Any]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_name(self._path.name + ".tmp")
-        tmp.write_text(
-            json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        os.replace(tmp, self._path)
+        # 每进程独占的临时名：固定 ".tmp" 会让两个并发保存互相踩掉对方的半成品
+        tmp = self._path.with_name(f"{self._path.name}.{os.getpid()}.tmp")
+        try:
+            with tmp.open("w", encoding="utf-8") as fh:
+                fh.write(json.dumps(config, ensure_ascii=False, indent=2))
+                # 落盘再 replace：os.replace 只保证读者看不到半截文件，
+                # 不保证内容已经写进磁盘——断电可能留下零长度配置，
+                # 而 model_config.json 里的 API Key 是唯一副本。
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, self._path)
+        finally:
+            tmp.unlink(missing_ok=True)
