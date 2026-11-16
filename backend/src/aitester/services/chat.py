@@ -10,7 +10,9 @@ from aitester.adapters.tools.base import AiTooler
 from aitester.agents import is_platform_agent
 from aitester.authorization import DEFAULT_PERM_MODE, GateContext, build_gate_context, validate_perm_mode
 from aitester.context import ContextBuilder, PassthroughContextBuilder
-from aitester.kernel import Orchestration, RunControl, drop_thread, new_thread_id
+from aitester.kernel import (
+    Orchestration, RunControl, bind_saver, drop_thread, new_thread_id, unbind_saver,
+)
 from aitester.kernel.events import (
     ASK as _ASK,
     ASK_KEYS as _ASK_KEYS,
@@ -107,6 +109,17 @@ class ChatService:
         self.personal = personal
         # 运行日志（可选）：None=不记账（存量单测直调、echo 路径）
         self.journals = journals
+
+    def _saver_for(self, project_id: str):
+        """本项目的检查点 saver；没装日志（存量单测直调）就退回进程内实现。"""
+        if self.journals is None or not project_id:
+            return None
+        try:
+            return self.journals.saver_for(project_id)
+        except Exception:
+            logger.warning("检查点库不可用，本轮退回进程内：project=%s",
+                           project_id, exc_info=True)
+            return None
 
     def _journal_sink(self, project_id: str, run_id: str):
         """本轮的记录态出口：每条事件追加一行日志。
@@ -345,17 +358,34 @@ class ChatService:
             control=control, thread_id=thread_id, gate=prepared.gate,
             on_event=sink,
         )
-        return self._fold_turn(events, prepared, control, thread_id)
+        return self._fold_turn(events, prepared, control, thread_id,
+                               saver=self._saver_for(prepared.project_id))
 
     def _fold_turn(
         self, events: Iterator[dict[str, Any]], prepared: PreparedRun,
         control: RunControl, thread_id: str, entry: PendingEntry | None = None,
+        saver: Any | None = None,
     ) -> Iterator[dict[str, Any]]:
         """首回合与续跑共用的一条折叠：collect → 挂起入表 / 终态落盘 → 线程收摊。
 
         挂起分支 return 在 persist 之前（裁定 8：不落盘），且不发 done——流就在 wait 之后断掉
         （裁定 7）。R8：finish.pending 同时 control.cancelled 时停止优先，落 stopped 截断行。
+
+        `saver` 非空时在本生成器体内部绑定：真正的图装配与执行发生在消费方那个线程
+        （SSE 泵线程），把 bind 放在调用方就会在多项目并发时串库。
         """
+        if saver is not None:
+            bind_saver(saver)
+        try:
+            yield from self._fold_inner(events, prepared, control, thread_id, entry)
+        finally:
+            if saver is not None:
+                unbind_saver()
+
+    def _fold_inner(
+        self, events: Iterator[dict[str, Any]], prepared: PreparedRun,
+        control: RunControl, thread_id: str, entry: PendingEntry | None = None,
+    ) -> Iterator[dict[str, Any]]:
         # 续跑折叠不是新回合：前一段的过程行与已投递正文要接着算，用户看到的是一条连续回答
         steps: list[dict[str, Any]] = list(entry.steps) if entry is not None else []
         base_prefix = entry.prefix_text if entry is not None else ""
@@ -406,7 +436,7 @@ class ChatService:
                 else steps
             )
             outcome = None               # 已落盘：done 帧后再被 close() 不得二次落盘
-            self._release(thread_id, entry)
+            self._release(thread_id, entry, prepared.project_id)
             stored = None
             if (
                 self.sessions is not None
@@ -445,13 +475,13 @@ class ChatService:
                     stopped=True,
                 )
             # 断开 == 停止（第 4 片同语义）：留下的条目一律作废，线程也不再等批准
-            self._release(thread_id, entry)
+            self._release(thread_id, entry, prepared.project_id)
             self._close_run(prepared, thread_id, "stopped")
             raise
         except Exception:
             # 图跑挂（provider 故障、事件缺键）：条目和检查点线程都不留。
             # 挂起过的 run 若留着条目，里面那把决策已进 consumed，用户再点续跑就是永久 400。
-            self._release(thread_id, entry)
+            self._release(thread_id, entry, prepared.project_id)
             self._close_run(prepared, thread_id, "failed")
             raise
 
@@ -486,11 +516,20 @@ class ChatService:
             session_id=prepared.session_id, agent_id=prepared.agent_id,
             prefix_text=prefix, steps=list(steps), queue=list(waiting)))
 
-    def _release(self, thread_id: str, entry: PendingEntry | None) -> None:
-        """终态收摊：条目摘除 + 检查点线程删除。带 checkpointer 后不删就是每轮泄漏一条线程。"""
+    def _release(self, thread_id: str, entry: PendingEntry | None,
+                 project_id: str = "") -> None:
+        """终态收摊：条目摘除 + 检查点线程删除。带 checkpointer 后不删就是每轮泄漏一条线程。
+
+        删检查点要打在**该项目的库**上：`drop_thread` 认线程局部绑定，而收摊可能发生在
+        绑定之外（停止、删会话级联），所以这里显式传 saver。
+        """
         if entry is not None:
             self.pending.take(entry.run_id)
-        drop_thread(thread_id)
+        saver = self._saver_for(project_id or (entry.project_id if entry else ""))
+        if saver is not None:
+            saver.delete_thread(thread_id)
+        else:
+            drop_thread(thread_id)
 
     def resume_stream(self, run_id: str,
                       control: RunControl | None = None) -> tuple[str, Iterator[dict[str, Any]]]:
@@ -525,7 +564,8 @@ class ChatService:
             )
 
         return prepared.session_id, self._fold_turn(
-            events(), prepared, control, entry.thread_id, entry)
+            events(), prepared, control, entry.thread_id, entry,
+            saver=self._saver_for(prepared.project_id))
 
     def approve(self, run_id: str, call_id: str, decision: str, remember: bool) -> None:
         """只登记决策：续跑由 resume_stream 触发（批准与续跑分开，双弹层与重复提交才好收敛）。"""
@@ -545,7 +585,8 @@ class ChatService:
             return False
         # 同断开分支：这条路径没有 done 帧，快照只进磁盘那一行（返回值弃掉是有意的）
         self._persist(entry.prepared, entry.prefix_text, entry.steps, True)
-        drop_thread(entry.thread_id)
+        self._release(entry.thread_id, None, entry.project_id)
+        self._close_run(entry.prepared, entry.thread_id, "stopped")
         return True
 
     def pending_view_for(self, agent_id: str, project_id: str) -> list[PendingEntry]:
@@ -561,8 +602,8 @@ class ChatService:
                 logger.exception(
                     "auto_memory flush on drop_session failed; soft-skip",
                 )
-        for thread_id in self.pending.drop_session(session_id):
-            drop_thread(thread_id)
+        for entry in self.pending.drop_session(session_id):
+            self._release(entry.thread_id, None, entry.project_id)
 
     def send(
         self, session_id: str, message: str, agent_id: str, project_id: str = "",

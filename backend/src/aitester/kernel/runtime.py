@@ -12,6 +12,7 @@ import uuid
 from typing import Any
 
 from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 
 # 进 LangGraph config.configurable 的键：值是整个 RunControl 对象（活对象可读）
@@ -42,22 +43,42 @@ def control_of(config: RunnableConfig | None) -> RunControl | None:
     return (config.get("configurable") or {}).get(RUN_CONTROL_KEY)
 
 
-_SAVER = InMemorySaver()
+_FALLBACK: BaseCheckpointSaver = InMemorySaver()
+# 按线程绑定的 saver：一次 run 的装配（build）与执行（stream_events）在同一线程
+_LOCAL = threading.local()
 
 
-def get_checkpointer() -> InMemorySaver:
-    """进程级 checkpointer 单例：实例每请求现装现弃，挂起状态必须跨请求活着。
+def bind_saver(saver: BaseCheckpointSaver) -> None:
+    """把 saver 绑到**当前线程**，供紧接着的图装配期读取。
 
-    装配期每次构图都新建图，但同一个 run 的 pending→resume 是两个请求，
-    所以 checkpointer 绝不能 per-build——否则续跑拿到空线程，中断状态直接蒸发。
-    清理口是 `drop_thread`（langgraph-checkpoint 4.2.0 实测：未知 id 不报错）。
+    为什么是线程局部而不是「按项目查」：图只认 `compile(checkpointer=…)` 那一个对象，
+    而 `config.configurable["__checkpointer"]` 实测被接受但不生效（仍写编译期绑定的那个）。
+    一次 run 的装配与执行都在同一线程，所以 build 之前绑定即等价于「按 run 指定 saver」。
 
-    **不是业务 durable owner。** 本对象只服务「同一次 SSE run 内」的图挂起
-    （工具权限 gate / 子图 interrupt → ``/chat/resume/stream``）。跨回合、跨人审、进程重启后
-    的业务进度不在检查点里，要持久就落项目目录的文件。
+    单进程多项目并发时（FastAPI 线程池 + SSE 泵线程），线程局部保证互不串——
+    进程级全局变量在这里是错的：A 项目的检查点会被写进 B 项目的库。
+
+    调用方必须在生成器体内部 `try/finally` 里配对 unbind：`stream_turn` 返回的是生成器，
+    实际执行发生在 SSE 泵线程，把 bind 放在路由层就会在并发下串项目。
+    """
+    _LOCAL.saver = saver
+
+
+def unbind_saver() -> None:
+    _LOCAL.saver = None
+
+
+def get_checkpointer() -> BaseCheckpointSaver:
+    """进程级 checkpointer：装配期每次构图都新建图，但同一个 run 的 pending→resume 是两个请求，
+    所以 saver 必须跨请求活着，绝不能 per-build——否则续跑拿到空线程，中断状态直接蒸发。
+
+    未绑定线程局部时退回进程内实现：单测、echo、历史折返这些不碰持久化的路径零改动。
+
+    **不是业务 durable owner。** 检查点只服务「同一次 run 内」的图挂起；
+    跨回合的业务进度要持久就落项目目录的文件（会话行 + 运行日志）。
     run 终态必须 ``drop_thread``——检查点按设计不跨回合存活。
     """
-    return _SAVER
+    return getattr(_LOCAL, "saver", None) or _FALLBACK
 
 
 def new_thread_id() -> str:
@@ -65,8 +86,12 @@ def new_thread_id() -> str:
 
 
 def drop_thread(thread_id: str) -> None:
-    """终态（落全行或截断）后释放该 run 的检查点：不删就是每轮泄漏一条线程。"""
-    _SAVER.delete_thread(thread_id)
+    """终态（落全行或截断）后释放该 run 的检查点：不删就是每轮泄漏一条线程。
+
+    打在**当前线程绑定**的 saver 上：删错库会让检查点永久泄漏，
+    下次启动又被当成可续 run 捡回来。
+    """
+    get_checkpointer().delete_thread(thread_id)
 
 
 DETAIL_MAX = 80

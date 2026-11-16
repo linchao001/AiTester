@@ -240,7 +240,10 @@ def test_drop_session_clears_entries_and_remembered() -> None:
     reg.open(_entry("r1", ("c1",)))
     reg.open(_entry("r2", ("c2",), session_id="sess_2"))
     reg.remembered_for("case_design:sess_1").add("write|D:/x")
-    assert reg.drop_session("sess_1") == ["r1"]
+    # 返回条目而不是 thread_id：调用方要按 entry.project_id 去该项目的 store.db 删检查点
+    gone = reg.drop_session("sess_1")
+    assert [e.run_id for e in gone] == ["r1"]
+    assert gone[0].project_id == "p1"
     assert reg.peek("r1") is None and reg.peek("r2") is not None
     assert reg.view("sess_1") == []
     assert reg.remembered_for("case_design:sess_1") == set()

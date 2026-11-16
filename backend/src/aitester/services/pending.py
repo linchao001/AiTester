@@ -175,12 +175,16 @@ class PendingRegistry:
         with self._lock:
             return self._remembered.setdefault(session_key, set())
 
-    def drop_session(self, session_id: str) -> list[str]:
-        """删会话级联（裁定 10 第三条）：返回要清的检查点 thread_id，由调用方交给 drop_thread。"""
+    def drop_session(self, session_id: str) -> list[PendingEntry]:
+        """删会话级联（裁定 10 第三条）：返回被摘除的条目。
+
+        返回条目而不是 thread_id：调用方删检查点要打在**该条目的项目库**上，
+        只有 thread_id 的话就不知道去哪个 `store.db` 删。
+        """
         with self._lock:
-            gone = [rid for rid, e in self._runs.items() if e.session_id == session_id]
-            for rid in gone:
-                del self._runs[rid]
+            gone = [e for e in self._runs.values() if e.session_id == session_id]
+            for entry in gone:
+                del self._runs[entry.run_id]
             for key in [k for k in self._remembered if k.split(":", 1)[1] == session_id]:
                 del self._remembered[key]
             return gone

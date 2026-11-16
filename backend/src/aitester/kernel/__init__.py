@@ -79,11 +79,13 @@ from aitester.kernel.runtime import (
     DETAIL_MAX,
     RUN_CONTROL_KEY,
     RunControl,
+    bind_saver,
     control_of,
     detail_of,
     drop_thread,
     get_checkpointer,
     new_thread_id,
+    unbind_saver,
 )
 from aitester.kernel.state import AgentState, StageState, round_no, unanswered
 from aitester.kernel.subgraph import (
@@ -138,6 +140,7 @@ __all__ = [
     "answers_from",
     "ask_event",
     "bind",
+    "bind_saver",
     "build_react_graph",
     "build_stage_graph",
     "call_event",
@@ -170,5 +173,6 @@ __all__ = [
     "trace_of",
     "tool_error_message",
     "unanswered",
+    "unbind_saver",
     "wait_event",
 ]

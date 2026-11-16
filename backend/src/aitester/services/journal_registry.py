@@ -10,6 +10,7 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
+from aitester.kernel.sqlite_saver import SqliteSaver
 from aitester.project_runtime import project_runtime_root
 from aitester.services.project_config import ProjectService
 from aitester.storage.run_journal import RunJournal
@@ -23,17 +24,32 @@ def store_path_for(project_dir: str | Path) -> Path:
 
 
 class ProjectJournals:
+    """按项目持有运行日志与检查点 saver：两者共用同一个 `store.db`。"""
+
     def __init__(self, projects: ProjectService) -> None:
         self._projects = projects
         self._cache: dict[str, RunJournal] = {}
+        self._savers: dict[str, SqliteSaver] = {}
         self._lock = threading.Lock()
+
+    def _path(self, project_id: str) -> Path:
+        return store_path_for(self._projects.get(project_id)["dir"])
 
     def journal_for(self, project_id: str) -> RunJournal:
         with self._lock:
             journal = self._cache.get(project_id)
             if journal is not None:
                 return journal
-            project = self._projects.get(project_id)
-            journal = RunJournal(store_path_for(project["dir"]))
+            journal = RunJournal(self._path(project_id))
             self._cache[project_id] = journal
             return journal
+
+    def saver_for(self, project_id: str) -> SqliteSaver:
+        """该项目的检查点 saver：同一项目内复用，跨项目各自一个库。"""
+        with self._lock:
+            saver = self._savers.get(project_id)
+            if saver is not None:
+                return saver
+            saver = SqliteSaver(self._path(project_id))
+            self._savers[project_id] = saver
+            return saver
