@@ -364,18 +364,26 @@ export interface ChatStep {
   ok: boolean;
   round: number;
   detail: string;
+  /** 哪个子图干的；单图路径没有这个键（后端只在宿主路径才加） */
+  stage?: string;
 }
 
-/** 后端每回合的上下文读数快照。`occupancy_source` 只有两种值，估算不许伪装成真值（R-C1）。 */
-export interface ContextSnapshot {
-  window: number;
-  rounds: number;
-  peak_occupancy: number;
-  occupancy_source: "actual" | "estimated";
-  spent_input: number;
-  spent_output: number;
-  truncated: { tool: string; original: number; kept: number; dropped: number }[];
-  error: string | null;
+/** 一次 run 的元信息：会话里每次回答一行。 */
+export interface RunInfo {
+  run_id: string;
+  agent_id: string;
+  stage: string;
+  status: string;
+  started_at: number;
+  ended_at: number | null;
+}
+
+/** 运行日志里的一行：实时 SSE 与历史回放吃同一套事件词，前端只写一个 reducer。 */
+export interface JournalEvent {
+  seq: number;
+  stage: string;
+  type: string;
+  payload: Record<string, unknown>;
 }
 
 /** 三档权限（第 5 片）：id 与后端 auth_rules 的三个常量逐字同值，前端不做第二套命名。 */
@@ -393,17 +401,18 @@ export interface AskQuestion {
 type Frame<T extends string, P> = { type: T } & P;
 export type StreamEvent =
   | Frame<"start", { run_id: string; session_id: string }>
-  | Frame<"delta", { round: number; text: string }>
-  | Frame<"call", { tool: string; round: number; detail: string }>
-  | Frame<"step", { tool: string; ok: boolean; round: number; detail: string }>
-  | Frame<"draft", { draft: KbDraft }>
+  | Frame<"delta", { round: number; text: string; stage?: string }>
+  | Frame<"call", { tool: string; round: number; detail: string; stage?: string }>
+  | Frame<"step", { tool: string; ok: boolean; round: number; detail: string; stage?: string }>
+  | Frame<"draft", { draft: KbDraft; stage?: string }>
   // wait 两种形状共用一条通道与一条续跑路径，前端按 kind 分派卡片：
   // 六键授权卡不带 kind（既有消费侧零改动），问答卡带 kind="ask" 与整组问题。
   | Frame<"wait", { kind?: undefined; call_id: string; tool: string; action: string;
-                    target: string; command: string; cwd: string; run_id: string }>
+                    target: string; command: string; cwd: string; run_id: string;
+                    stage?: string }>
   | Frame<"wait", { kind: "ask"; call_id: string; title: string;
-                    questions: AskQuestion[]; run_id: string }>
-  | Frame<"done", { reply: string; steps: ChatStep[]; session_id: string; title: string; stopped: boolean; context: ContextSnapshot | null }>
+                    questions: AskQuestion[]; run_id: string; stage?: string }>
+  | Frame<"done", { reply: string; steps: ChatStep[]; session_id: string; title: string; stopped: boolean }>
   | Frame<"error", { detail: string }>;
 
 export interface StreamBody {
@@ -574,8 +583,6 @@ export interface ChatMessage {
   steps: ChatStep[] | null;
   /** 被停止的 assistant 行：只进 UI 挂「（已停止）」，不进 content。 */
   stopped?: boolean;
-  /** 这一回合的上下文读数：后端落盘的可选节，老会话行没有 ⇒ null，界面显示「—」。 */
-  context?: ContextSnapshot | null;
 }
 
 const sessionsApi = (sub = "") => `/api/chat/sessions${sub}`;
@@ -595,6 +602,27 @@ export function getSessionMessages(
       agent_id: agentId,
       project_id: projectId,
     }).toString()}`,
+  );
+}
+
+/** 该会话的全部 run（新到旧）：前端据此列出「每一次回答」，点开回放其过程。 */
+export function getSessionRuns(
+  sessionId: string,
+  agentId: string,
+  projectId: string,
+): Promise<{ runs: RunInfo[] }> {
+  return apiFetch<{ runs: RunInfo[] }>(
+    `${sessionsApi(`/${sessionId}/runs`)}?${new URLSearchParams({
+      agent_id: agentId,
+      project_id: projectId,
+    }).toString()}`,
+  );
+}
+
+/** 一次 run 的完整事件流：与实时 SSE 同一套事件词，喂同一个 reducer。 */
+export function getRunJournal(runId: string): Promise<{ run_id: string; events: JournalEvent[] }> {
+  return apiFetch<{ run_id: string; events: JournalEvent[] }>(
+    `/api/chat/runs/${encodeURIComponent(runId)}/journal`,
   );
 }
 
