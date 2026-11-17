@@ -33,7 +33,7 @@ def _app(tmp_path: Path):
         capability_config_path=tmp_path / "c.json",
         projects_path=tmp_path / "projects.json",
         settings=Settings(_env_file=None, kb_bases_dir=str(tmp_path / "bases")),
-        memory_manager=_NoopKbManager(),
+        kb_manager=_NoopKbManager(),
     )
 
 
@@ -100,6 +100,20 @@ def test_create_persists_to_injected_path_not_data_dir(client, tmp_path):
     client.post("/api/projects", json=_body(client))
     assert (tmp_path / "projects.json").exists()
     assert "订单系统" in (tmp_path / "projects.json").read_text(encoding="utf-8")
+
+
+def test_default_config_lives_in_home_app_dir(tmp_path, monkeypatch):
+    """不注入路径时，应用级配置落在 `~/.AiTester`，不再写进代码仓库的 backend/data。"""
+    import aitester.main as main_module
+
+    assert main_module.APP_DATA_DIR == Path.home() / ".AiTester"
+    monkeypatch.setattr(main_module, "APP_DATA_DIR", tmp_path / ".AiTester")
+    application = create_app(settings=Settings(_env_file=None),
+                             kb_manager=_NoopKbManager())
+    c = TestClient(application)
+    c.post("/api/projects", json=_body(c))
+    assert (tmp_path / ".AiTester" / "projects.json").exists()
+    assert not (tmp_path / "data").exists()
 
 
 def test_validation_maps_to_400_with_chinese_detail(client):

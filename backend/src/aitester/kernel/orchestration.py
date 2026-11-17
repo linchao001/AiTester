@@ -17,7 +17,7 @@ from langgraph.types import Command
 
 from aitester.adapters.llm import LlmProvider
 from aitester.adapters.tools.base import AiTooler
-from aitester.kernel.fold import EventSink, FoldState, Signal
+from aitester.kernel.fold import FoldState, Signal
 from aitester.kernel.gate import GATE_KEY
 from aitester.kernel.runtime import RUN_CONTROL_KEY, RunControl, new_thread_id
 
@@ -91,7 +91,7 @@ def stage_of(namespace: tuple[str, ...]) -> str:
 
 
 def _with_stage(signal: Signal, stage: str) -> Signal:
-    """把子图名并进信号载荷：折流之后每个事件都带着「谁干的」，日志与前端都靠它分组。
+    """把子图名并进信号载荷：折流之后每个事件都带着「谁干的」，前端靠它分组。
 
     单图路径 stage 恒为空，信号原样返回——那条路的键集不能因为这次改动多出一个键。
     """
@@ -114,16 +114,12 @@ def stream_events(
     gate: Any = None,
     resume: Any = None,
     subgraphs: bool = False,
-    on_event: EventSink | None = None,
 ) -> Iterator[dict[str, Any]]:
     """按指定拓扑执行一轮，把执行过程实时折成事件流。
 
     带 checkpointer 后 stream() 必须给 thread_id（缺键直接 ValueError，实测），所以这里一律
     给值：SSE 路由给 run_id（pending→resume 复用同一个），历史入口给空串自造。
     resume 非 None 表示「从中断处续跑」，此时不再投新输入——投了就变成新回合语义。
-
-    `on_event` 是记录态出口：给了它就逐事件写运行日志，不给就是纯实时流。
-    日志不参与任何 prompt 装配，所以隔离语义不受影响。
     """
     graph = build(provider, tools)
     # 拓扑从单图换成宿主时，所有既有调用点的默认参数都不该跟着改：这里认一遍形状，
@@ -148,7 +144,7 @@ def stream_events(
     )
 
     translator.open(messages)
-    state = FoldState(on_event=on_event)
+    state = FoldState()
     halted = False
     for raw in raw_stream:
         namespace, mode, payload = _slice(raw)
@@ -190,14 +186,13 @@ def bind(
         thread_id: str = "",
         gate: Any = None,
         resume: Any = None,
-        on_event: EventSink | None = None,
     ) -> Iterator[dict[str, Any]]:
         return stream_events(
             build, provider, tools, messages,
             stream_mode=stream_mode,
             translator=make_translator(control=control),
             control=control, thread_id=thread_id, gate=gate, resume=resume,
-            subgraphs=subgraphs, on_event=on_event,
+            subgraphs=subgraphs,
         )
 
     return Orchestration(build=build, stream=stream, subgraphs=subgraphs)

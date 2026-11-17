@@ -9,31 +9,21 @@ from pydantic import ValidationError
 
 from aitester.interaction.schemas import (
     ChatMessageInfo,
-    JournalResponse,
-    RunEventInfo,
-    RunsResponse,
-    RunInfo,
     SessionInfo,
     SessionMessagesResponse,
     SessionsResponse,
     StepInfo,
 )
-from aitester.services.journal_registry import ProjectJournals
 from aitester.services.model_config import ConfigNotFoundError
 from aitester.services.session_locator import SessionLocator
 from aitester.services.session_store import (
     MISSING_SESSION_DETAIL,
     ChatMessage,
 )
-from aitester.storage.sqlite import StoreError
 
 
 def _locator(request: Request) -> SessionLocator:
     return request.app.state.sessions  # type: ignore[return-value]
-
-
-def _journals(request: Request) -> ProjectJournals:
-    return request.app.state.journals  # type: ignore[return-value]
 
 
 def _missing() -> HTTPException:
@@ -112,56 +102,4 @@ def sessions_delete(
         raise _missing()
     # 级联（裁定 10 第三条）：会话没了，挂在它上面的待批与检查点线程一起收摊
     request.app.state.chat_service.drop_session(session_id)
-    # 运行日志同属该会话的产物：留着就是谁也读不到、也删不掉的孤儿事件
-    try:
-        _journals(request).journal_for(project_id).delete_session(session_id)
-    except Exception:
-        # 日志清理失败不影响删除本身：会话已从索引消失，孤儿事件只占空间
-        pass
 
-
-@router.get("/{session_id}/runs", response_model=RunsResponse)
-def sessions_runs(
-    request: Request,
-    session_id: str,
-    agent_id: str = Query(min_length=1),
-    project_id: str = Query(min_length=1),
-) -> RunsResponse:
-    """该会话的所有 run（新到旧）：前端据此列出「每一次回答」，点开回放其过程。"""
-    try:
-        journal = _journals(request).journal_for(project_id)
-    except ConfigNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=exc.detail) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=404, detail=f"项目不存在：{project_id}") from exc
-    return RunsResponse(runs=[RunInfo(**row) for row in journal.runs_for_session(session_id)])
-
-
-# run 回放不属于 /chat/sessions 前缀：run_id 全局唯一，不需要再带会话与项目。
-run_router = APIRouter(prefix="/api/chat/runs")
-
-
-@run_router.get("/{run_id}/journal", response_model=JournalResponse)
-def run_journal(request: Request, run_id: str) -> JournalResponse:
-    """一次 run 的完整事件流（按 seq）：实时 SSE 与它吃同一套六词事件，前端只写一个 reducer。
-
-    run 在任何项目里都找不到时回 404 且 detail 含 run_id——「查不到」和「日志坏了」
-    是两种不同的用户处置（换一条看 vs 报障），不能都回一个泛化文案。
-    """
-    journals = _journals(request)
-    for project in request.app.state.project_config.list_projects():
-        pid = str(project.get("id") or "")
-        try:
-            journal = journals.journal_for(pid)
-            row = journal.get_run(run_id)
-        except Exception:
-            continue
-        if row is None:
-            continue
-        events = journal.events(run_id)
-        return JournalResponse(
-            run_id=run_id,
-            events=[RunEventInfo(seq=e["seq"], stage=e["stage"], type=e["type"],
-                                 payload=e["payload"]) for e in events],
-        )
-    raise HTTPException(status_code=404, detail=f"运行记录不存在：{run_id}")

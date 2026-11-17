@@ -1,7 +1,6 @@
 from contextlib import asynccontextmanager
 import logging
 from pathlib import Path
-import time
 
 from fastapi import FastAPI
 
@@ -13,72 +12,86 @@ from aitester.interaction.project_browse import router as project_browse_router
 from aitester.interaction.projects import router as projects_router
 from aitester.interaction.router import router
 from aitester.interaction.sessions import router as sessions_router
-from aitester.interaction.sessions import run_router
 from aitester.services import CapabilityConfigService, ChatService
 from aitester.services.agent_runtime import AgentRuntime
-from aitester.memory.reme import PersonalMemory, RemeMemoryManager
-from aitester.services.journal_registry import ProjectJournals
+from aitester.kb import KbManager
+from aitester.services.checkpoint_registry import ProjectCheckpoints
 from aitester.services.model_config import ModelConfigService
 from aitester.services.pending import PendingRegistry
-from aitester.services.project_config import ProjectService
+from aitester.services.project_config import ProjectService, dir_exists
 from aitester.services.run_registry import RunRegistry
 from aitester.services.session_locator import SessionLocator
 from aitester.storage import FileJsonConfigRepository
 
-DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+APP_DATA_DIR = Path.home() / ".AiTester"
 
 logger = logging.getLogger(__name__)
 
 
 def _recover_unfinished_runs(
-    journals: ProjectJournals,
+    checkpoints: ProjectCheckpoints,
     projects: ProjectService,
     chat_service: ChatService,
 ) -> None:
-    """启动重建：把上次进程留下的 run 收个尾，让重启后仍能续上等人批的那张卡。
+    """启动恢复：任务表是调度源，检查点只提供图状态。
 
     两种 unfinished 分开处理：
-    - **检查点里有中断载荷** → 真的挂在等人批。重新 prepare 出 `PreparedRun`，
-      以原地条目补进待批表；用户刷新页面就能看到那张卡并作答。
-    - **没有中断载荷** → 跑到一半进程被杀。图状态已不完整，续不了，标 `abandoned`，
-      免得每轮启动都白试一次。
+    - **检查点里有中断载荷** → 真挂在等人批。用任务行重新 `prepare`，把条目补回
+      内存待批表；用户刷新页面就能看到那张卡并继续批准/作答。
+    - **没有中断载荷** → 跑到一半进程被杀。图状态不完整，不能自动续跑（会重复执行
+      有副作用的工具），标 `abandoned` 保留历史，并删掉检查点线程。
 
-    任何一个项目/run 出错都只留日志：启动阶段不能让一条坏记录把整个服务拦下。
+    单个项目/任务出错只留日志：启动阶段不能让一条坏记录把整个服务拦下。
     """
     for project in projects.list_projects():
         pid = str(project.get("id") or "")
         if not pid:
             continue
-        try:
-            journal = journals.journal_for(pid)
-            unfinished = journal.unfinished_runs()
-        except Exception:
-            logger.warning("启动重建：项目 %s 的日志不可读，跳过", pid, exc_info=True)
+        if not dir_exists(project.get("dir") or ""):
+            # 打开项目库会 mkdir `.AiTester`：目录不可达时先跳过，避免把幽灵目录造回来。
+            # 任务行与检查点原样保留，等目录恢复后的下一次启动再处理。
+            logger.warning("启动恢复：项目 %s 的目录不可达，跳过", pid)
             continue
-        for row in unfinished:
-            run_id = str(row.get("run_id") or "")
+        try:
+            tasks = checkpoints.tasks_for(pid)
+            unfinished = tasks.unfinished(pid)
+        except Exception:
+            logger.warning("启动恢复：项目 %s 的任务表不可读，跳过", pid, exc_info=True)
+            continue
+
+        keep: set[str] = set()
+        for task in unfinished:
             try:
-                interrupted, waiting = journals.pending_checkpoint(pid, run_id)
+                interrupted, waiting = checkpoints.pending_checkpoint(pid, task.task_id)
                 if not interrupted:
-                    journal.close_run(run_id, "abandoned", int(time.time() * 1000))
+                    tasks.abandon(task.task_id, "进程重启时不在可恢复的中断点")
+                    checkpoints.saver_for(pid).delete_thread(task.task_id)
                     continue
-                prepared = chat_service.prepare(
-                    str(row.get("session_id") or ""),
-                    str(row.get("request") or ""),
-                    str(row.get("agent_id") or ""),
-                    pid,
+                chat_service.rebuild_pending(task, waiting)
+                entry = chat_service.pending.peek(task.task_id)
+                tasks.mark_waiting(
+                    task.task_id, prefix_text=task.prefix_text,
+                    steps=task.steps,
+                    queue=list(entry.queue) if entry is not None else waiting,
                 )
-                chat_service.rebuild_pending(
-                    run_id=run_id, prepared=prepared,
-                    prefix=str(row.get("request") or ""),
-                    waiting=waiting,
-                )
+                keep.add(task.task_id)
             except Exception:
-                logger.warning("启动重建：run %s 无法恢复，标为 abandoned", run_id, exc_info=True)
+                logger.warning("启动恢复：任务 %s 无法恢复，标为 abandoned",
+                               task.task_id, exc_info=True)
                 try:
-                    journal.close_run(run_id, "abandoned", int(time.time() * 1000))
+                    tasks.abandon(task.task_id, "启动恢复失败")
+                    checkpoints.saver_for(pid).delete_thread(task.task_id)
                 except Exception:
-                    pass
+                    logger.warning("启动恢复：任务 %s 清理失败", task.task_id,
+                                   exc_info=True)
+
+        try:
+            removed = checkpoints.prune_orphan_threads(pid, keep)
+            if removed:
+                logger.info("启动清理：项目 %s 删除 %d 条孤儿检查点线程", pid, removed)
+            tasks.prune_finished(pid)
+        except Exception:
+            logger.warning("启动清理：项目 %s 的检查点不可读，跳过", pid, exc_info=True)
 
 
 def create_app(
@@ -86,29 +99,32 @@ def create_app(
     capability_config_path: Path | None = None,
     projects_path: Path | None = None,
     settings: Settings | None = None,
-    memory_manager=None,
+    kb_manager=None,
 ) -> FastAPI:
     s = settings or get_settings()
     model_config = ModelConfigService(
-        FileJsonConfigRepository(model_config_path or DATA_DIR / "model_config.json"), s
+        FileJsonConfigRepository(
+            model_config_path or APP_DATA_DIR / "model_config.json"
+        ),
+        s,
     )
     capability_config = CapabilityConfigService(
         FileJsonConfigRepository(
-            capability_config_path or DATA_DIR / "capability_config.json"
+            capability_config_path or APP_DATA_DIR / "capability_config.json"
         ),
         model_config,
     )
     project_config = ProjectService(
-        FileJsonConfigRepository(projects_path or DATA_DIR / "projects.json")
+        FileJsonConfigRepository(projects_path or APP_DATA_DIR / "projects.json")
     )
 
     def _project_dir(pid: str) -> str:
         return project_config.get(pid)["dir"]
 
-    memory = (
-        memory_manager
-        if memory_manager is not None
-        else RemeMemoryManager(
+    kb = (
+        kb_manager
+        if kb_manager is not None
+        else KbManager(
             settings=s,
             project_dir_resolver=_project_dir,
         )
@@ -116,44 +132,40 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        memory.start()
+        kb.start()
         try:
             _recover_unfinished_runs(
-                journals, project_config, application.state.chat_service)
+                checkpoints, project_config, application.state.chat_service)
             yield
         finally:
-            memory.close_all()
+            checkpoints.close_all()
+            kb.close_all()
 
     application = FastAPI(title="AiTester backend", lifespan=lifespan)
-    application.state.memory_manager = memory
+    application.state.kb_manager = kb
     application.state.settings = s
     application.state.model_config = model_config
     application.state.capability_config = capability_config
     application.state.project_config = project_config
     application.state.file_observations = FileObservationStore()
     application.state.agent_runtime = AgentRuntime(
-        capability_config, model_config, application.state.file_observations, kb=memory
+        capability_config, model_config, application.state.file_observations, kb=kb
     )
     sessions = SessionLocator(project_config)
     application.state.sessions = sessions
-    # 运行日志：每项目一个 store.db，跟着项目目录走（项目自包含）
-    journals = ProjectJournals(project_config)
-    application.state.journals = journals
+    # 检查点：每项目一个 store.db，跟着项目目录走（项目自包含）
+    checkpoints = ProjectCheckpoints(project_config)
+    application.state.checkpoints = checkpoints
     # 在途回合注册表：路由持它（stream_turn 只收 RunControl 形参，服务不认识 run_id）
     application.state.run_registry = RunRegistry()
-    # 待批注册表：与 run_registry 同层同风格，只挂 app.state（裁定 2：内存挂起，重启即丢）
+    # 待批注册表：运行期内存态；启动时由任务表 + 检查点重建
     application.state.pending_registry = PendingRegistry()
-    personal = PersonalMemory(
-        memory, s, model_config, capability=capability_config,
-    )
-    application.state.personal_memory = personal
     application.state.chat_service = ChatService(
         agent_runtime=application.state.agent_runtime,
         sessions=sessions,
         projects=project_config,
         pending=application.state.pending_registry,
-        personal=personal,
-        journals=journals,
+        checkpoints=checkpoints,
     )
     application.include_router(router)
     application.include_router(pick_dir_router)
@@ -161,7 +173,6 @@ def create_app(
     application.include_router(projects_router)
     application.include_router(project_browse_router)
     application.include_router(sessions_router)
-    application.include_router(run_router)
     return application
 
 

@@ -1,4 +1,4 @@
-import type { ChatStep, JournalEvent, KbDraft, StreamEvent } from "../../api/client";
+import type { ChatStep, KbDraft, StreamEvent } from "../../api/client";
 
 /** done 事件的类型别名：finalize 只吃终态，签名写死比 Extract 更好读。 */
 export type DoneEvent = Extract<StreamEvent, { type: "done" }>;
@@ -98,21 +98,6 @@ export function applyEvent(state: StreamingState, ev: StreamEvent): StreamingSta
     case "error":
       return { ...state, terminal: true, fail: ev.detail };   // detail 随状态回给调用方，界面按失败撤气泡
   }
-}
-
-/** 把一个子图分组内的事件还原成 StreamEvent 再喂同一个 reducer。
- *
- *  历史回放与实时流共用这份折叠：日志行就是事件体，`seq` 由后端保证单调，
- *  所以回放不需要第二套语义，也不需要重算轮次。
- */
-export function applyJournal(events: JournalEvent[], sessionId = ""): StreamingState {
-  let state: StreamingState = { ...newStreamState(), sessionId };
-  for (const row of [...events].sort((a, b) => a.seq - b.seq)) {
-    const payload = { ...row.payload } as Record<string, unknown>;
-    if (row.stage && payload.stage === undefined) payload.stage = row.stage;
-    state = applyEvent(state, { ...payload, type: row.type } as StreamEvent);
-  }
-  return state;
 }
 
 /** 按子图分组的过程行：单图路径唯一一组（NO_STAGE），UI 不必分支。 */

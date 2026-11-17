@@ -114,7 +114,7 @@ def test_capabilities_view_unchanged(tmp_path):
         model_config_path=tmp_path / "m.json",
         capability_config_path=tmp_path / "c.json",
         settings=Settings(_env_file=None),
-        memory_manager=_RecordingKbManager(),
+        kb_manager=_RecordingKbManager(),
     )
     with TestClient(app) as c:
         j = c.get("/api/capabilities").json()

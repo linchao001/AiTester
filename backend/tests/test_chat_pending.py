@@ -92,6 +92,17 @@ def _entry(run_id: str, call_ids: tuple[str, ...], session_id: str = "sess_1",
         created_at=created_at, queue=[_item(c) for c in call_ids])
 
 
+def test_rebuild_skips_live_entry_and_adds_missing() -> None:
+    reg = PendingRegistry()
+    live = _entry("r1", ("c1",))
+    reg.open(live)
+
+    assert reg.rebuild(_entry("r1", ("c2",))) is False
+    assert reg.peek("r1") is live
+    assert reg.rebuild(_entry("r2", ("c3",))) is True
+    assert reg.peek("r2") is not None
+
+
 def test_multiple_pending_runs_coexist_per_session() -> None:
     reg = PendingRegistry()
     reg.open(_entry("r1", ("c1",)))

@@ -1,5 +1,5 @@
 """reme 插件包（entry point `aitester`）：只提供 plugin.yaml 的 backends 注册。
 
-step 实现在 aitester.memory.reme.steps；本包刻意不放代码——
+step 实现在 aitester.kb.steps；本包刻意不放代码——
 plugin.yaml 才是契约面（package-only entry point 形态）。
 """

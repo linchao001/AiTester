@@ -88,6 +88,25 @@ def test_append_bumps_count_updates_and_appends_jsonl(tmp_path) -> None:
         assert "+" in row["created_at"] or row["created_at"].endswith("Z")
 
 
+def test_append_does_not_reread_whole_file_for_count(tmp_path) -> None:
+    """message_count 必须是增量：整读全文是 O(n²) 的主因。"""
+    store = _store(tmp_path)
+    sid = store.new_id()
+    store.create(sid, "case_design", PROJECT, "问题")
+    calls = {"n": 0}
+    original = store.messages
+
+    def counting(sid_):
+        calls["n"] += 1
+        return original(sid_)
+
+    store.messages = counting
+    store.append(sid, "user", "a")
+    store.append(sid, "assistant", "b")
+    assert calls["n"] == 0
+    assert store.get(sid).message_count == 2
+
+
 def test_open_session_store_puts_files_under_agent_subdir(tmp_path) -> None:
     from aitester.services.session_store import open_session_store
 

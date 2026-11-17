@@ -52,7 +52,7 @@ def _client(tmp_path, **skw):
         capability_config_path=tmp_path / "c.json",
         projects_path=tmp_path / "projects.json",
         settings=Settings(_env_file=None, **s_kw),
-        memory_manager=_RecordingKbManager(),
+        kb_manager=_RecordingKbManager(),
     )
     return TestClient(app)
 

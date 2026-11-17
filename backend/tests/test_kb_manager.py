@@ -9,7 +9,7 @@ import pytest
 import reme
 
 from aitester.config import Settings
-from aitester.memory.reme.manager import KbUnavailableError, RemeMemoryManager
+from aitester.kb.manager import KbUnavailableError, KbManager
 
 
 def _settings(tmp_path, **kw):
@@ -46,18 +46,16 @@ def _resolver(tmp_path):
     return resolve
 
 
-def _mgr(tmp_path, **kw) -> RemeMemoryManager:
-    return RemeMemoryManager(
+def _mgr(tmp_path, **kw) -> KbManager:
+    return KbManager(
         settings=_settings(tmp_path, **kw),
-        data_dir=tmp_path / "data",
         project_dir_resolver=_resolver(tmp_path),
     )
 
 
 def test_disabled_manager_raises(tmp_path):
-    mgr = RemeMemoryManager(
+    mgr = KbManager(
         settings=_settings(tmp_path, kb_enabled=False),
-        data_dir=tmp_path,
         project_dir_resolver=_resolver(tmp_path),
     )
     mgr.start()
@@ -122,7 +120,7 @@ def test_two_agents_share_one_workspace(tmp_path):
 
 def test_run_index_busy_rejects_second_call(tmp_path):
     """同 workspace 索引单飞：在途再入 → IndexBusyError。"""
-    from aitester.memory.reme.manager import IndexBusyError
+    from aitester.kb.manager import IndexBusyError
 
     _seed_kb(tmp_path)
     mgr = _mgr(tmp_path)
@@ -167,9 +165,8 @@ def test_two_projects_same_dir_share_instance(tmp_path):
     def resolve(pid: str) -> Path:
         return shared
 
-    mgr = RemeMemoryManager(
+    mgr = KbManager(
         settings=_settings(tmp_path),
-        data_dir=tmp_path / "data",
         project_dir_resolver=resolve,
     )
     mgr.start()
@@ -330,9 +327,8 @@ def test_concurrent_same_key_starts_exactly_one_application(tmp_path, monkeypatc
 
 def test_kb_root_dir_and_workspace_dir(tmp_path, monkeypatch):
     monkeypatch.delenv("REME_KNOWLEDGE_BASES_DIR", raising=False)
-    m = RemeMemoryManager(
+    m = KbManager(
         settings=Settings(_env_file=None, kb_bases_dir=str(tmp_path / "bases"), kb_id="zhb_kb"),
-        data_dir=tmp_path,
         project_dir_resolver=lambda pid: tmp_path / "projects" / pid,
     )
     assert m.kb_root_dir == (tmp_path / "bases" / "zhb_kb").resolve()

@@ -22,7 +22,6 @@ from aitester.kernel.events import (
     public_steps as _public_steps,
     steps_for_disk as _steps_for_disk,
 )
-from aitester.memory import InMemoryMemoryStore, MemoryStore
 from aitester.services.agent_runtime import AgentRuntime
 from aitester.services.pending import (
     PENDING_GONE_DETAIL,
@@ -38,11 +37,12 @@ from aitester.services.project_config import (
 from aitester.services.session_locator import SessionLocator
 from aitester.services.session_store import (
     MISSING_SESSION_DETAIL,
+    SessionStore,
     SessionStoreError,
-    _now_ms,
     is_session_id,
 )
 from aitester.storage import InMemoryRepository, Repository
+from aitester.storage.task_store import AgentTask
 
 SYSTEM_PROMPT = "你是 AiTester 测试智能体（骨架占位）。"
 
@@ -56,6 +56,16 @@ logger = logging.getLogger(__name__)
 # 过程块的字段与两个折返壳住在内核事件词表里：严格取键的消费口径全仓只有一份。
 
 
+def _queue_item(payload: dict[str, Any]) -> dict[str, Any]:
+    """检查点里的中断载荷 → 待批队列项：与 `_hold` 落内存时严格同一套键。
+
+    中断载荷带 `type` 等额外字段，队列只存卡片需要的键；形状判别只看载荷自身。
+    """
+    if _is_ask(payload):
+        return {"kind": _ASK, **{k: payload[k] for k in _ASK_KEYS}}
+    return {k: payload[k] for k in _WAIT_KEYS}
+
+
 @dataclass(frozen=True)
 class PreparedRun:
     """守门已过、装配已完成的回合：路由拿到它才允许开始推流。
@@ -63,7 +73,7 @@ class PreparedRun:
     字段一次给齐（含已拼好的 messages），流开始后不再有任何 4xx 判据。
     """
 
-    key: str                      # 记忆键 f"{agent_id}:{session_id}"
+    key: str                      # 会话键 f"{agent_id}:{session_id}"
     session_id: str
     message: str
     provider: LlmProvider
@@ -71,7 +81,8 @@ class PreparedRun:
     # 本智能体自己的编排层（拓扑 + 事件流）：服务层拿着它执行，不认智能体名字、不分叉
     orchestration: Orchestration
     tools: list[AiTooler]
-    memory: MemoryStore
+    # 会话历史落点：真实 sess_ 会话有 store，临时键为 None（不落盘、历史为空）
+    session_store: SessionStore | None
     messages: list[BaseMessage]
     perm_mode: str = DEFAULT_PERM_MODE
     agent_id: str = ""
@@ -86,62 +97,60 @@ class ChatService:
     def __init__(
         self,
         provider: LlmProvider | None = None,
-        memory: MemoryStore | None = None,
         context: ContextBuilder | None = None,
         repo: Repository | None = None,
         agent_runtime: AgentRuntime | None = None,
         sessions: SessionLocator | None = None,
         projects: ProjectService | None = None,
         pending: PendingRegistry | None = None,
-        personal: Any | None = None,
-        journals: Any | None = None,
+        checkpoints: Any | None = None,
     ) -> None:
         self.provider = provider
         self.agent_runtime = agent_runtime
-        self.memory = memory or InMemoryMemoryStore()
         self.context = context or PassthroughContextBuilder()
         self.repo = repo or InMemoryRepository()
         self.sessions = sessions
         self.projects = projects
         # 待批表：装配位注入（与 run_registry 同处 app.state），单测直调时自持一份
         self.pending = pending if pending is not None else PendingRegistry()
-        # Reme 个人记忆（可选）；None=不挂钩子（存量单测 / 未启用）
-        self.personal = personal
-        # 运行日志（可选）：None=不记账（存量单测直调、echo 路径）
-        self.journals = journals
+        # 检查点（可选）：None=不落盘（存量单测直调、echo 路径）
+        self.checkpoints = checkpoints
+        # echo 演练链的进程内历史：纯旁路，只为压出七层 trace。
+        # 真回合的历史一律在项目的 SessionStore 里，不经过这里。
+        self._echo_history: dict[str, list[dict[str, str]]] = {}
 
     def _saver_for(self, project_id: str):
-        """本项目的检查点 saver；没装日志（存量单测直调）就退回进程内实现。"""
-        if self.journals is None or not project_id:
+        """本项目的检查点 saver；没装检查点（存量单测直调）就退回进程内实现。"""
+        if self.checkpoints is None or not project_id:
             return None
         try:
-            return self.journals.saver_for(project_id)
+            return self.checkpoints.saver_for(project_id)
         except Exception:
             logger.warning("检查点库不可用，本轮退回进程内：project=%s",
                            project_id, exc_info=True)
             return None
 
-    def _journal_sink(self, project_id: str, run_id: str):
-        """本轮的记录态出口：每条事件追加一行日志。
-
-        日志失败绝不打断回合——记账是旁路，用户正在看的答案比日志完整更重要。
-        但失败要留话：静默吞掉会让「日志怎么少了半轮」永远查不出来。
-        """
-        if self.journals is None or not project_id or not run_id:
+    def _tasks_for(self, project_id: str):
+        """本项目的任务表；没装检查点（存量单测直调）就返回 None。"""
+        if self.checkpoints is None or not project_id:
             return None
         try:
-            journal = self.journals.journal_for(project_id)
+            return self.checkpoints.tasks_for(project_id)
         except Exception:
-            logger.warning("运行日志不可用，本轮不记账：project=%s", project_id, exc_info=True)
+            logger.warning("任务表不可用：project=%s", project_id, exc_info=True)
             return None
 
-        def sink(type_: str, event: dict[str, Any]) -> None:
-            try:
-                journal.append(run_id, str(event.get("stage") or ""), type_, event)
-            except Exception:
-                logger.warning("写入运行日志失败：run=%s type=%s", run_id, type_, exc_info=True)
-
-        return sink
+    def _task_try(self, project_id: str, method: str, *args, **kwargs):
+        """任务表是重启恢复的旁路：写失败只降级为「重启不恢复」，不打断当轮回答。"""
+        store = self._tasks_for(project_id)
+        if store is None:
+            return None
+        try:
+            return getattr(store, method)(*args, **kwargs)
+        except Exception:
+            logger.warning("任务表操作失败：%s project=%s", method, project_id,
+                           exc_info=True)
+            return None
 
     def _complete(
         self,
@@ -152,12 +161,13 @@ class ChatService:
     ) -> dict[str, Any]:
         """echo 专用的一次性回合：七层 trace 是它的验收物，故与 send 路径分开留。"""
         trace: list[str] = ["services", "context", "agents", "adapters"]
-        history = self.memory.recall(key)[-HISTORY_MAX:]
+        history = self._echo_history.get(key, [])[-HISTORY_MAX:]
         messages = self.context.build(system_prompt, history, message)
         reply = provider.complete(messages)
 
-        self.memory.save(key, "user", message)
-        self.memory.save(key, "assistant", reply)
+        rows = self._echo_history.setdefault(key, [])
+        rows.append({"role": "user", "content": message})
+        rows.append({"role": "assistant", "content": reply})
         trace.append("memory")
         self.repo.put(f"session:{key}", {"session_id": key, "last_reply": reply})
         trace.append("storage")
@@ -240,39 +250,24 @@ class ChatService:
             session_store=store,
         )
 
-        use_file = store is not None and is_session_id(sid)
-        memory: MemoryStore
-        if use_file:
-            # 延迟导入：避免顶层 memory.session.file_memory → services → chat 成环
-            from aitester.memory.session.file_memory import FileMemoryStore
-
-            memory = FileMemoryStore(store, pid)
-        else:
-            memory = self.memory
+        # 会话历史只认真实 sess_ 会话：临时键（如 kb-console）不落盘，历史为空
+        history_store = store if store is not None and is_session_id(sid) else None
 
         # 判定与落点认同一个展开：dir 配成 ~/x 时两侧都看到家目录（第 2 片教训的对称面）
         project_dir = str(Path(project["dir"]).expanduser().resolve())
         key = f"{instance.agent_id}:{sid}"
         # 上下文机制分层：平台助手（kb_assistant）默认零历史注入——既往对话只落盘，
         # 需要时由智能体调 recall_session_history 按需召回填充；主聊天仍截最近 HISTORY_MAX。
-        if platform:
+        if platform or history_store is None:
             history: list[dict[str, str]] = []
         else:
-            history = memory.recall(key)[-HISTORY_MAX:]
+            history = [
+                {"role": m.role, "content": m.content}
+                for m in history_store.messages(sid)
+            ][-HISTORY_MAX:]
         messages = _to_langchain_messages(
             self.context.build(instance.system_prompt, history, message)
         )
-        if self.personal is not None and not platform and pid:
-            hit = self.personal.auto_search_for_turn(
-                project_id=pid, agent_id=instance.agent_id, query=message,
-            )
-            if hit:
-                # 插在 system 之后：只影响当回合 LLM 上下文，不落 SessionStore
-                insert_at = 1 if messages and isinstance(messages[0], SystemMessage) else 0
-                messages.insert(
-                    insert_at,
-                    SystemMessage(content=f"[aitester_personal_memory]\n{hit}"),
-                )
         # 平台智能体：有项目落点但仍不走文件写授权闸（工具面只读检索 + 确认卡写）
         gate = None if platform else build_gate_context(
             mode, project_dir, key, self.pending.remembered_for(key),
@@ -285,7 +280,7 @@ class ChatService:
             system_prompt=instance.system_prompt,
             orchestration=instance.orchestration,
             tools=instance.tools,
-            memory=memory,
+            session_store=history_store,
             messages=messages,
             perm_mode=mode,
             agent_id=instance.agent_id,
@@ -296,34 +291,23 @@ class ChatService:
 
     def _persist(
         self, prepared: PreparedRun, reply: str, steps: list[dict[str, Any]], stopped: bool,
-        run_id: str = "",
     ) -> None:
         """终态落盘：用户句 + assistant 句（带 steps/stopped）+ 仓储快照，顺序与迁移前一致。
 
-        `run_id` 挂在 assistant 行上：前端凭它回放这次 run 的完整过程
-        （finish.reply 只留最后一个子图的正文，多子图的中间结论只在运行日志里）。
+        临时键（无 store）不落盘：与迁移前「进程内记忆」的外部可见行为一致——
+        会话列表里不会冒出无主记录，历史本身也不跨请求保留。
         """
-        prepared.memory.save(prepared.key, "user", prepared.message)
-        # run_id 只挂 assistant 行：用户那句不产出过程，挂上去会让回放多出一次空 run
-        prepared.memory.save(prepared.key, "assistant", reply,
-                             steps=steps, stopped=stopped, run_id=run_id)
+        store = prepared.session_store
+        if store is not None and is_session_id(prepared.session_id):
+            if store.get(prepared.session_id) is None:
+                # 首条消息建会话（延迟落盘裁定）：失败发送不留 0 消息幽灵会话
+                store.create(prepared.session_id, prepared.agent_id,
+                             prepared.project_id, prepared.message)
+            store.append(prepared.session_id, "user", prepared.message)
+            store.append(prepared.session_id, "assistant", reply,
+                         steps=steps, stopped=stopped)
         self.repo.put(f"session:{prepared.key}",
                       {"session_id": prepared.key, "last_reply": reply})
-        # 平台智能体（kb_assistant）即使已绑项目也不写 Reme 个人记忆
-        if (self.personal is not None
-                and prepared.project_id
-                and prepared.agent_id
-                and not is_platform_agent(prepared.agent_id)):
-            # 按用户回合累计；默认每 5 轮后台 flush（对齐 QwenPaw auto_memory_interval）
-            self.personal.note_user_turn(
-                project_id=prepared.project_id,
-                agent_id=prepared.agent_id,
-                session_id=prepared.session_id,
-                messages=[
-                    {"role": "user", "content": prepared.message},
-                    {"role": "assistant", "content": reply},
-                ],
-            )
 
     def stream_turn(
         self, prepared: PreparedRun, control: RunControl | None = None, run_id: str = ""
@@ -347,22 +331,10 @@ class ChatService:
         """
         control = control or RunControl()
         thread_id = run_id or new_thread_id()
-        # 开卷先于跑图：日志里「有开卷无收卷」正是重启时要找的可续 run
-        sink = self._journal_sink(prepared.project_id, thread_id)
-        if sink is not None:
-            try:
-                self.journals.journal_for(prepared.project_id).open_run(
-                    thread_id, prepared.session_id, prepared.agent_id,
-                    prepared.project_id, "", _now_ms(), request=prepared.message,
-                )
-            except Exception:
-                logger.warning("开卷失败，本轮不记账：run=%s", thread_id, exc_info=True)
-                sink = None
         # 编排随智能体走：走它自己包里那套编排层，这里不再按智能体分叉
         events = prepared.orchestration.stream(
             prepared.provider, prepared.tools, prepared.messages,
             control=control, thread_id=thread_id, gate=prepared.gate,
-            on_event=sink,
         )
         return self._fold_turn(events, prepared, control, thread_id,
                                saver=self._saver_for(prepared.project_id))
@@ -383,6 +355,14 @@ class ChatService:
         if saver is not None:
             bind_saver(saver)
         try:
+            if entry is None:
+                self._task_try(
+                    prepared.project_id, "start", thread_id,
+                    prepared.session_id, prepared.agent_id, prepared.project_id,
+                    prepared.perm_mode, prepared.message,
+                )
+            else:
+                self._task_try(prepared.project_id, "mark_running", thread_id)
             yield from self._fold_inner(events, prepared, control, thread_id, entry)
         finally:
             if saver is not None:
@@ -423,7 +403,6 @@ class ChatService:
                 yield event
             if outcome is not None and outcome["pending"] and not control.cancelled:
                 self._hold(prepared, thread_id, entry, visible, steps, waiting)
-                self._close_run(prepared, thread_id, "pending")
                 return
             # stream_graph 保证终帧 finish：走到这里 outcome 必非空，无需兜底
             # R8：待批途中按停止——工具轮的 finish.reply 恒为空串（正文只在无工具轮才写），
@@ -433,8 +412,7 @@ class ChatService:
                      if hung else str(outcome["reply"]))
             stopped = True if hung else bool(outcome["stopped"])
             disk_steps = _steps_for_disk(outcome, steps)
-            self._persist(prepared, reply, disk_steps, stopped, run_id=thread_id)
-            self._close_run(prepared, thread_id, "stopped" if stopped else "done")
+            self._persist(prepared, reply, disk_steps, stopped)
             # 对外始终无 result：有 traces 时从 disk 剥离；否则沿用收集期的 public steps
             public = (
                 _public_steps(disk_steps)
@@ -442,7 +420,8 @@ class ChatService:
                 else steps
             )
             outcome = None               # 已落盘：done 帧后再被 close() 不得二次落盘
-            self._release(thread_id, entry, prepared.project_id)
+            self._release(thread_id, entry, prepared.project_id,
+                          status="stopped" if stopped else "success")
             stored = None
             if (
                 self.sessions is not None
@@ -479,32 +458,19 @@ class ChatService:
                     base_prefix + (visible[max(visible)] if visible else ""),
                     _steps_for_disk(outcome, steps),
                     stopped=True,
-                    run_id=thread_id,
                 )
             # 断开 == 停止（第 4 片同语义）：留下的条目一律作废，线程也不再等批准
-            self._release(thread_id, entry, prepared.project_id)
-            self._close_run(prepared, thread_id, "stopped")
+            self._release(thread_id, entry, prepared.project_id,
+                          status="stopped", error="客户端断开")
             raise
-        except Exception:
+        except Exception as exc:
             # 图跑挂（provider 故障、事件缺键）：条目和检查点线程都不留。
             # 挂起过的 run 若留着条目，里面那把决策已进 consumed，用户再点续跑就是永久 400。
-            self._release(thread_id, entry, prepared.project_id)
-            self._close_run(prepared, thread_id, "failed")
+            self._release(
+                thread_id, entry, prepared.project_id,
+                status="failed", error=f"{type(exc).__name__}: {exc}"[:500],
+            )
             raise
-
-    def _close_run(self, prepared: PreparedRun, run_id: str, status: str) -> None:
-        """收卷：把这条 run 标记成终态（done/stopped/pending/failed）。
-
-        收卷失败只留日志：run 停在 running 只会让启动时多试一次续跑，
-        而续跑拿到不存在的检查点会直接判 abandoned，不会产生错的用户可见结果。
-        """
-        if self.journals is None or not prepared.project_id or not run_id:
-            return
-        try:
-            self.journals.journal_for(prepared.project_id).close_run(
-                run_id, status, _now_ms())
-        except Exception:
-            logger.warning("运行日志收卷失败：run=%s status=%s", run_id, status, exc_info=True)
 
     def _hold(self, prepared: PreparedRun, thread_id: str,
               entry: PendingEntry | None, visible: dict[int, str],
@@ -515,28 +481,76 @@ class ChatService:
                   + (visible[max(visible)] if visible else ""))
         if entry is not None:
             self.pending.update_hold(entry, prefix=prefix, steps=steps, waiting=waiting)
-            return
-        self.pending.open(PendingEntry(
-            run_id=thread_id, thread_id=thread_id, prepared=prepared,
-            perm_mode=prepared.perm_mode, project_id=prepared.project_id,
-            project_dir=prepared.project_dir, session_key=prepared.key,
-            session_id=prepared.session_id, agent_id=prepared.agent_id,
-            prefix_text=prefix, steps=list(steps), queue=list(waiting)))
+            queue = list(entry.queue)
+        else:
+            queue = list(waiting)
+            self.pending.open(PendingEntry(
+                run_id=thread_id, thread_id=thread_id, prepared=prepared,
+                perm_mode=prepared.perm_mode, project_id=prepared.project_id,
+                project_dir=prepared.project_dir, session_key=prepared.key,
+                session_id=prepared.session_id, agent_id=prepared.agent_id,
+                prefix_text=prefix, steps=list(steps), queue=list(waiting)))
+        self._task_try(
+            prepared.project_id, "mark_waiting", thread_id,
+            prefix_text=prefix, steps=list(steps), queue=queue,
+        )
 
     def _release(self, thread_id: str, entry: PendingEntry | None,
-                 project_id: str = "") -> None:
-        """终态收摊：条目摘除 + 检查点线程删除。带 checkpointer 后不删就是每轮泄漏一条线程。
+                 project_id: str = "", status: str = "success",
+                 error: str = "") -> None:
+        """终态收摊：任务行收尾 + 条目摘除 + 检查点线程删除。
 
+        带 checkpointer 后不删线程就是每轮泄漏一条；任务行保留历史，只允许未终态转终态。
         删检查点要打在**该项目的库**上：`drop_thread` 认线程局部绑定，而收摊可能发生在
         绑定之外（停止、删会话级联），所以这里显式传 saver。
         """
         if entry is not None:
             self.pending.take(entry.run_id)
-        saver = self._saver_for(project_id or (entry.project_id if entry else ""))
+        pid = project_id or (entry.project_id if entry else "")
+        self._task_try(pid, "finish", thread_id, status, error)
+        saver = self._saver_for(pid)
         if saver is not None:
             saver.delete_thread(thread_id)
         else:
             drop_thread(thread_id)
+
+    def _prepare_for_recovery(self, task: AgentTask) -> PreparedRun:
+        """用任务行重新装配一次回合。
+
+        挂起轮次本来就不落会话，原 `sess_*` 在磁盘上可能不存在：这时退回空 session_id
+        让 `prepare` 新开一个，并把新会话回写任务行，避免每次启动都换一个 id。
+        """
+        sid = task.session_id
+        if self.sessions is not None and task.project_id:
+            store = self.sessions.for_agent(task.project_id, task.agent_id)
+            if is_session_id(sid) and store.get(sid) is None:
+                sid = ""
+        prepared = self.prepare(
+            sid, task.request, task.agent_id, task.project_id, task.perm_mode)
+        if prepared.session_id != task.session_id:
+            self._task_try(task.project_id, "update_session", task.task_id,
+                           prepared.session_id)
+        return prepared
+
+    def rebuild_pending(self, task: AgentTask, waiting: list[dict[str, Any]]) -> bool:
+        """启动恢复：把一条有中断的任务补回内存待批表；已有同 run 条目则不覆盖。
+
+        `queue` 以检查点里的 `waiting` 为准——崩溃可能发生在 `_hold` 写任务行之前，
+        任务行里的队列可能是空的，而检查点的中断载荷才是真相。
+        """
+        if self.pending.peek(task.task_id) is not None:
+            return False
+        prepared = self._prepare_for_recovery(task)
+        entry = PendingEntry(
+            run_id=task.task_id, thread_id=task.task_id, prepared=prepared,
+            perm_mode=task.perm_mode, project_id=task.project_id,
+            project_dir=prepared.project_dir, session_key=prepared.key,
+            session_id=prepared.session_id, agent_id=task.agent_id,
+            prefix_text=task.prefix_text, steps=list(task.steps),
+            created_at=task.created_at / 1000.0,
+            queue=[_queue_item(c) for c in (waiting or task.queue)],
+        )
+        return self.pending.rebuild(entry)
 
     def resume_stream(self, run_id: str,
                       control: RunControl | None = None) -> tuple[str, Iterator[dict[str, Any]]]:
@@ -559,15 +573,12 @@ class ChatService:
             # 决策要在续跑真开跑时才落 consumed：请求死在首帧之前的话，提前烧掉会让下一条
             # 决策喂进上一条的中断位——langgraph 的续跑值按位置匹配（实测），错一位就串味。
             taken = self.pending.take_resume(run_id)
-            # 续跑段接着写同一条 run 的日志：seq 在同一 run 内继续递增，前端回放是一条连续的
-            sink = self._journal_sink(prepared.project_id, entry.thread_id)
             yield from prepared.orchestration.stream(
                 prepared.provider, prepared.tools, prepared.messages,
                 control=control, thread_id=entry.thread_id, gate=prepared.gate,
                 # answers 只对问答卡有用；授权路径拿着它无影响（gate 只读 decision/remember）
                 resume={"decision": taken["decision"], "remember": taken["remember"],
                         "answers": taken.get("answers") or {}},
-                on_event=sink,
             )
 
         return prepared.session_id, self._fold_turn(
@@ -582,33 +593,6 @@ class ChatService:
         """问答卡的作答：与 approve 同路——只登记，续跑仍由 resume_stream 触发。"""
         self.pending.answer_text(run_id, call_id, answers)
 
-    def rebuild_pending(self, run_id: str, prepared: PreparedRun, prefix: str,
-                        waiting: list[dict[str, Any]] | None = None) -> bool:
-        """启动重建：把一个仍挂在检查点里的人批 run 补回待批表。
-
-        条目形状与挂起时 `_hold` 造的一致（run_id 与 thread_id 同值），所以续跑走的还是
-        同一条 `resume_stream`，不需要第二套恢复路径。已存在则跳过，不覆盖进程内新条目。
-
-        `waiting` 必须从检查点的中断载荷恢复：队列空则 `resume_stream` 判成
-        「无决策可喂」，那张卡永远答不了。形状与 `_fold_turn` 收集时同款——问答卡带
-        `kind`，授权卡是六键。
-        """
-        if self.pending.peek(run_id) is not None:
-            return False
-        queue: list[dict[str, Any]] = []
-        for payload in waiting or []:
-            if _is_ask(payload):
-                queue.append({"kind": _ASK, **{k: payload[k] for k in _ASK_KEYS}})
-            else:
-                queue.append({k: payload[k] for k in _WAIT_KEYS})
-        return bool(self.pending.rebuild([PendingEntry(
-            run_id=run_id, thread_id=run_id, prepared=prepared,
-            perm_mode=prepared.perm_mode, project_id=prepared.project_id,
-            project_dir=prepared.project_dir, session_key=prepared.key,
-            session_id=prepared.session_id, agent_id=prepared.agent_id,
-            prefix_text=prefix, steps=[], queue=queue,
-        )]))
-
     def cancel_pending(self, run_id: str) -> bool:
         """待批期间的停止（裁定 10 第二条）：原子摘除 → 以已投递前缀落 stopped 行 → 线程收摊。
 
@@ -618,10 +602,9 @@ class ChatService:
         if entry is None:
             return False
         # 同断开分支：这条路径没有 done 帧，快照只进磁盘那一行（返回值弃掉是有意的）
-        self._persist(entry.prepared, entry.prefix_text, entry.steps, True,
-                      run_id=entry.thread_id)
-        self._release(entry.thread_id, None, entry.project_id)
-        self._close_run(entry.prepared, entry.thread_id, "stopped")
+        self._persist(entry.prepared, entry.prefix_text, entry.steps, True)
+        self._release(entry.thread_id, None, entry.project_id,
+                      status="stopped", error="用户停止")
         return True
 
     def pending_view_for(self, agent_id: str, project_id: str) -> list[PendingEntry]:
@@ -629,16 +612,10 @@ class ChatService:
         return self.pending.view_for(agent_id, project_id)
 
     def drop_session(self, session_id: str) -> None:
-        """删会话级联：先 flush 未处理 auto_memory，再清 pending / 检查点线程。"""
-        if self.personal is not None:
-            try:
-                self.personal.flush_session(session_id)
-            except Exception:
-                logger.exception(
-                    "auto_memory flush on drop_session failed; soft-skip",
-                )
+        """删会话级联：清 pending 与检查点线程。"""
         for entry in self.pending.drop_session(session_id):
-            self._release(entry.thread_id, None, entry.project_id)
+            self._release(entry.thread_id, None, entry.project_id,
+                          status="stopped", error="会话已删除")
 
     def send(
         self, session_id: str, message: str, agent_id: str, project_id: str = "",

@@ -11,7 +11,6 @@ from langchain_core.runnables import RunnableConfig
 from aitester.agents import find_agent
 from aitester.adapters.llm import MockProvider, ProviderError
 from aitester.config import Settings
-from aitester.memory import FileMemoryStore
 from aitester.agents.case_design import CASE_DESIGN_ORCHESTRATION
 from aitester.kernel import RUN_CONTROL_KEY, RunControl
 from aitester.services import ChatService
@@ -20,7 +19,7 @@ from aitester.services.capability_config import CapabilityConfigService
 from aitester.services.model_config import ModelConfigService
 from aitester.services.project_config import ProjectConfigError, ProjectService
 from aitester.services.session_locator import SessionLocator
-from aitester.services.session_store import SessionStore, open_session_store
+from aitester.services.session_store import open_session_store
 from aitester.storage import FileJsonConfigRepository
 from streaming_fakes import CancelAfterProvider, ChunkedStreamMixin, local_tools
 

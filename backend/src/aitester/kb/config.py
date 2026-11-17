@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from aitester.memory.reme.node_schema import NODE_BUCKETS
+from aitester.kb.node_schema import NODE_BUCKETS
 
 DEFAULT_EMBEDDING_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 DEFAULT_EMBEDDING_MODEL = "text-embedding-v4"
@@ -103,9 +103,7 @@ _KB_JOBS: dict[str, Any] = {
     # knowledge/<bucket> 发布桶绝对路径追加进本 job 的 watch_dirs。
     "index_update_loop": {
         "backend": "background",
-        # knowledge=共享 KB 整根（递归含节点桶）。个人记忆目录 daily/digest 在
-        # build_reme_config 末尾按 workspace 绝对路径追加（避免仅靠 token 时
-        # 目录尚未创建导致 watch 行为漂移）。
+        # knowledge=共享 KB 整根（递归含节点桶）。
         "watch_dirs": ["knowledge"],
         "watch_suffixes": ["md"],
         "steps": [
@@ -152,21 +150,6 @@ _KB_JOBS: dict[str, Any] = {
         "backend": "base",
         "steps": [{"backend": "aitester_kb_nodes_step", "op": "delete"}],
     },
-    # 个人记忆：workspace 日笔记 / digest 混合检索与回合后抽取
-    "search": {
-        "backend": "base",
-        "steps": [{
-            "backend": "search_step",
-            "vector_weight": 0.7,
-            "candidate_multiplier": 3.0,
-            "expand_links": True,
-            "max_links_per_direction": 10,
-        }],
-    },
-    "auto_memory": {
-        "backend": "base",
-        "steps": [{"backend": "auto_memory_step"}],
-    },
 }
 
 
@@ -177,8 +160,6 @@ def build_reme_config(cfg: KbConfig) -> dict[str, Any]:
         "file_graph": {"default": {"backend": "local"}},
         "file_catalog": {
             "default": {"backend": "local"},
-            "digest": {"backend": "local"},
-            "dream": {"backend": "local"},
         },
         # update_index_step 按扩展名解析 file_chunker；缺省即整条索引失败（键名/默认值对齐 default.yaml）。
         "file_chunker": {
@@ -201,33 +182,6 @@ def build_reme_config(cfg: KbConfig) -> dict[str, Any]:
                 "embedding_store": "",
                 "keyword_index": "default",
                 "file_graph": "default",
-            },
-        },
-        # 运行时注入 AiTester LlmProvider；backend=langchain 走 Reme 0.4.1.13 适配层
-        "as_llm": {
-            "default": {
-                "backend": "langchain",
-                "model": "aitester-injected",
-                "stream": True,
-                "context_size": 200000,
-                "max_retries": 3,
-                "credential": {"api_key": "", "base_url": ""},
-                "parameters": {"max_tokens": 8192},
-            },
-        },
-        "agent_wrapper": {
-            "default": {
-                "backend": "agentscope",
-                "as_llm": "default",
-                "builtin_tools": False,
-                "permission_mode": "bypass",
-                "react_config": {"max_iters": 30},
-                "context_config": {
-                    "trigger_ratio": 0.8,
-                    "reserve_ratio": 0.1,
-                    "tool_result_limit": 50000,
-                },
-                "model_config": {"max_retries": 1},
             },
         },
     }
@@ -256,7 +210,7 @@ def build_reme_config(cfg: KbConfig) -> dict[str, Any]:
     ws = Path(cfg.workspace_dir)
     extra_paths = [
         str(ws / "knowledge" / bucket) for bucket in NODE_BUCKETS
-    ] + [str(ws / "daily"), str(ws / "digest")]
+    ]
     for job_name in ("index_update_loop", "reindex", "index_sync"):
         job = jobs.get(job_name)
         if not isinstance(job, dict):

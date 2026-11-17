@@ -66,6 +66,7 @@ def test_prompt_and_builder_come_from_spec(tmp_path: Path) -> None:
     spec = find_agent("case_design")
     assert isinstance(instance, AgentInstance)
     assert instance.agent_id == "case_design"
+    # 提示词逐字取自 spec：记忆段已随记忆层下线，装配器不再追加任何东西
     assert instance.system_prompt == spec.prompt
     assert instance.orchestration.build is build_agent_graph    # 编排随智能体走：用例设计的图由它的包认领
 

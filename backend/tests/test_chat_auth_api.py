@@ -24,13 +24,14 @@ def _default_app(tmp_path: Path):
         capability_config_path=tmp_path / "c.cap.json",
         projects_path=tmp_path / "p.json",
         settings=Settings(_env_file=None, kb_bases_dir=str(tmp_path / "bases")),
-        memory_manager=_NoopKbManager(),
+        kb_manager=_NoopKbManager(),
     )
 
 
-def _app(tmp_path: Path, provider=None):
+def _app(tmp_path: Path, provider=None, persist: bool = False):
     application = _default_app(tmp_path)
-    # 待批表必须用 app.state 那一份：端点读的是它，服务写的也必须是它（同一条内存表两个口）
+    # 待批表必须用 app.state 那一份：端点读的是它，服务写的也必须是它（同一条内存表两个口）。
+    # persist=True 才接检查点/任务表：只有重启恢复用例需要落盘，其余用例保持纯内存。
     application.state.chat_service = ChatService(
         provider=provider if provider is not None else _Scripted([_call_round("../escape.md"),
                                                                   AIMessage(content="写好了")]),
@@ -38,14 +39,16 @@ def _app(tmp_path: Path, provider=None):
         sessions=application.state.sessions,
         projects=application.state.project_config,
         pending=application.state.pending_registry,
+        checkpoints=application.state.checkpoints if persist else None,
     )
     return application
 
 
-def _hold(tmp_path: Path) -> tuple[TestClient, str, str, str]:
+def _hold(tmp_path: Path, persist: bool = False,
+          provider=None) -> tuple[TestClient, str, str, str]:
     """发到挂起：回 client、项目 id、run_id、session_id——pending 按项目取数（R14），
     而读会话正文要 session_id，四个都得给，调用方才不必为了一条断言再建一次 app。"""
-    application = _app(tmp_path)
+    application = _app(tmp_path, provider=provider, persist=persist)
     pid = _pid(application, tmp_path)
     client = TestClient(application)
     frames = _stream(client, {"message": "写界外", "agent_id": "case_design",
@@ -181,13 +184,41 @@ def test_stop_during_pending_then_resume_is_404(tmp_path: Path) -> None:
     assert r2.status_code == 404
 
 
-def test_pending_is_empty_for_a_fresh_process(tmp_path: Path) -> None:
-    """裁定 2：内存挂起、重启即丢——新 app 的 pending 表必空（走查项 14 的单测锁）。"""
-    client, pid, _run_id, _sid = _hold(tmp_path)
-    assert _pending(client, pid) != []
-    fresh = TestClient(_app(tmp_path))
-    assert fresh.get("/api/chat/pending",
-                   params={"agent_id": "case_design", "project_id": pid}).json()["runs"] == []
+def test_pending_survives_restart(tmp_path: Path) -> None:
+    """任务表 + 检查点：进程退出后，新 app 启动时把待批卡重建回内存表，且能继续续跑。"""
+    client, pid, run_id, _sid = _hold(
+        tmp_path, persist=True,
+        provider=_Scripted([_call_round("../escape.md", text="我先想想"),
+                            AIMessage(content="写好了")]),
+    )
+    assert [p["run_id"] for p in _pending(client, pid)] == [run_id]
+    client.app.state.checkpoints.close_all()          # 模拟进程退出
+
+    app = _app(tmp_path, persist=True,
+               provider=_Scripted([AIMessage(content="写好了")]))
+    with TestClient(app) as fresh:
+        runs = fresh.get("/api/chat/pending",
+                         params={"agent_id": "case_design",
+                                 "project_id": pid}).json()["runs"]
+        assert [r["run_id"] for r in runs] == [run_id]
+        assert runs[0]["waiting"][0]["call_id"] == "c1"
+        assert runs[0]["prefix"] == "我先想想"       # 已投递正文跟着任务行回来
+        assert runs[0]["decided"] == []              # 决策不跨重启，必须重新批准
+
+        r = fresh.post("/api/chat/resume/stream", json={"run_id": run_id})
+        assert r.status_code == 400                  # 没有新决策时仍然拦下
+
+        r = fresh.post("/api/chat/approve", json={
+            "run_id": run_id, "call_id": "c1",
+            "decision": "approve", "remember": False})
+        assert r.status_code == 204
+        events = _stream_resume(fresh, run_id)
+        assert events[-1][0] == "done"
+
+        task = app.state.checkpoints.tasks_for(pid).get(run_id)
+        assert task is not None and task.status == "success"
+        assert app.state.checkpoints.saver_for(pid).get_tuple(
+            {"configurable": {"thread_id": run_id}}) is None
 
 
 def test_delete_session_cascades_pending(tmp_path: Path) -> None:

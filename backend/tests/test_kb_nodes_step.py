@@ -15,9 +15,9 @@ from typing import Any
 
 import pytest
 
-from aitester.memory.reme.config import KbConfig, build_reme_config
-from aitester.memory.reme.manager import RemeMemoryManager, _ensure_node_buckets
-from aitester.memory.reme.steps import (
+from aitester.kb.config import KbConfig, build_reme_config
+from aitester.kb.manager import KbManager, _ensure_node_buckets
+from aitester.kb.steps import (
     _NODE_FIELDS,
     _atomic_write,
     parse_node_markdown,
@@ -82,11 +82,10 @@ def _seed_kb(tmp_path):
     return kb_root
 
 
-def _mgr(tmp_path) -> RemeMemoryManager:
+def _mgr(tmp_path) -> KbManager:
     """节点 job 测试共用：绑真实项目 workspace，不再走 _platform。"""
-    return RemeMemoryManager(
+    return KbManager(
         settings=_settings(tmp_path),
-        data_dir=tmp_path / "data",
         project_dir_resolver=lambda pid: tmp_path / "projects" / pid,
     )
 
@@ -94,7 +93,7 @@ def _mgr(tmp_path) -> RemeMemoryManager:
 _PID = "p1"
 
 
-def _job(mgr: RemeMemoryManager, name: str, **kwargs: Any):
+def _job(mgr: KbManager, name: str, **kwargs: Any):
     kwargs.setdefault("project_id", _PID)
     return mgr.run_job_sync(name, **kwargs)
 
@@ -372,7 +371,7 @@ def test_cf1_buckets_exist_and_are_in_watch_dirs_before_application_ctor(tmp_pat
     非运行期硬保证；当前根递归轮询下后建桶也会被兜住，见 test_cf2 备注）。"""
     import reme
     from reme.knowledge.store import knowledge_watch_dirs
-    from aitester.memory.reme.node_schema import NODE_BUCKETS
+    from aitester.kb.node_schema import NODE_BUCKETS
 
     # CF-1a 事实面：reme 的发布桶与 augment 产物都不含新桶
     from reme.knowledge.store import PUBLISHED_BUCKETS
@@ -443,7 +442,7 @@ def test_upsert_creates_missing_bucket_without_ensure_step(tmp_path, monkeypatch
     """评审 C Minor-2：`_ensure_node_buckets` 自称「漂移保险、非既成保证」，真正兜住
     「桶缺失仍能写」的是 upsert 里 step 自己的 `bucket_dir.mkdir`。把前者置成 no-op，
     断言仍建桶、落文件、list 读回——删掉 steps.py 那行 mkdir 本用例必须变红。"""
-    import aitester.memory.reme.manager as reme_manager
+    import aitester.kb.manager as reme_manager
 
     kb_root = _seed_kb(tmp_path)
     chains_dir = kb_root / "business" / "chains"

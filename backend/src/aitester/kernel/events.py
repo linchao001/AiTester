@@ -8,7 +8,7 @@
 不兜默认值——兜默认会把「编排层漏发字段」这种真 bug 静默成假绿。
 
 `stage` 是唯一的可选键：单图路径没有子图概念，键集必须逐字不变；
-宿主路径下它标出「这一步是哪个子图干的」，前端按它归组、日志按它分栏。
+宿主路径下它标出「这一步是哪个子图干的」，前端按它归组。
 """
 
 from __future__ import annotations
@@ -26,8 +26,6 @@ FINISH = "finish"
 STEP_KEYS = ("tool", "ok", "round", "detail")
 # 磁盘多 result（全量工具输出）；对外 API/SSE 仍只暴露 STEP_KEYS
 DISK_STEP_KEYS = ("tool", "ok", "round", "detail", "result")
-# 日志落库时的稳定键：`type` 决定折回哪种事件，`stage` 决定归到哪条子图
-JOURNAL_KEYS = ("type", "stage")
 # wait 事件喂给 pending 队列的字段（与 STEP_KEYS 同口径）
 WAIT_KEYS = ("call_id", "tool", "action", "target", "command", "cwd")
 # wait 的第二种形状：整组澄清问答卡。不新增第七个事件词——前端按 `kind` 分派卡片，

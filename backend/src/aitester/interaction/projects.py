@@ -15,7 +15,7 @@ from aitester.interaction.schemas import (
     ProjectsResponse,
     ProjectUpdateRequest,
 )
-from aitester.memory.reme.aliases import PROJECT_KB_DEFAULT
+from aitester.kb.aliases import PROJECT_KB_DEFAULT
 from aitester.services.model_config import ConfigNotFoundError
 from aitester.services.project_config import (
     ProjectConfigError,
@@ -91,8 +91,8 @@ def projects_delete(project_id: str, request: Request) -> None:
         raise HTTPException(status_code=404, detail=exc.detail) from exc
     except ProjectConfigError as exc:
         raise HTTPException(status_code=400, detail=exc.detail) from exc
-    memory = getattr(request.app.state, "memory_manager", None)
-    drop = getattr(memory, "drop_workspace", None)
+    kb = getattr(request.app.state, "kb_manager", None)
+    drop = getattr(kb, "drop_workspace", None)
     if callable(drop):
         from aitester.project_runtime import project_runtime_root
 

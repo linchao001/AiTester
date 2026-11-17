@@ -368,24 +368,6 @@ export interface ChatStep {
   stage?: string;
 }
 
-/** 一次 run 的元信息：会话里每次回答一行。 */
-export interface RunInfo {
-  run_id: string;
-  agent_id: string;
-  stage: string;
-  status: string;
-  started_at: number;
-  ended_at: number | null;
-}
-
-/** 运行日志里的一行：实时 SSE 与历史回放吃同一套事件词，前端只写一个 reducer。 */
-export interface JournalEvent {
-  seq: number;
-  stage: string;
-  type: string;
-  payload: Record<string, unknown>;
-}
-
 /** 三档权限（第 5 片）：id 与后端 auth_rules 的三个常量逐字同值，前端不做第二套命名。 */
 export type PermMode = "free" | "boundary" | "strict";
 export type AuthDecision = "approve" | "reject";
@@ -602,27 +584,6 @@ export function getSessionMessages(
       agent_id: agentId,
       project_id: projectId,
     }).toString()}`,
-  );
-}
-
-/** 该会话的全部 run（新到旧）：前端据此列出「每一次回答」，点开回放其过程。 */
-export function getSessionRuns(
-  sessionId: string,
-  agentId: string,
-  projectId: string,
-): Promise<{ runs: RunInfo[] }> {
-  return apiFetch<{ runs: RunInfo[] }>(
-    `${sessionsApi(`/${sessionId}/runs`)}?${new URLSearchParams({
-      agent_id: agentId,
-      project_id: projectId,
-    }).toString()}`,
-  );
-}
-
-/** 一次 run 的完整事件流：与实时 SSE 同一套事件词，喂同一个 reducer。 */
-export function getRunJournal(runId: string): Promise<{ run_id: string; events: JournalEvent[] }> {
-  return apiFetch<{ run_id: string; events: JournalEvent[] }>(
-    `/api/chat/runs/${encodeURIComponent(runId)}/journal`,
   );
 }
 

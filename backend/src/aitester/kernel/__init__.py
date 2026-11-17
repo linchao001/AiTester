@@ -39,7 +39,7 @@ from aitester.kernel.events import (
     trace_of,
     wait_event,
 )
-from aitester.kernel.fold import EventSink, FoldState, Signal, fold
+from aitester.kernel.fold import FoldState, Signal, fold
 from aitester.kernel.gate import (
     ANSWER,
     APPROVE,
@@ -110,7 +110,6 @@ __all__ = [
     "DISK_STEP_KEYS",
     "DRAFT",
     "DRAFT_KINDS",
-    "EventSink",
     "FINISH",
     "FINISH_KEYS",
     "FoldState",

@@ -1,6 +1,6 @@
 """项目运行时目录：AiTester 在绑定项目下的全部平台产物收口到 ``.AiTester/``。
 
-智能体文件工具 cwd 仍为项目根；Reme workspace 相对路径经
+智能体文件工具 cwd 仍为项目根；知识库检索返回的路径经
 ``reme_paths_for_project_cwd`` 改写成相对项目根可读形式。
 不自动迁移历史散落目录（session_history/、knowledge/ 等）。
 """
@@ -15,8 +15,6 @@ PROJECT_RUNTIME_DIRNAME = ".AiTester"
 # Reme 在 workspace 根下创建的顶层名（检索/笔记返回时常以这些为相对前缀）
 _REME_WORKSPACE_TOPS = (
     "knowledge",
-    "daily",
-    "digest",
     "metadata",
     "session",
     "mem_session",

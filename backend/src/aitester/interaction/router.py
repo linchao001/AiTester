@@ -54,7 +54,7 @@ from aitester.services.capability_config import (
     CapabilityConfigService,
 )
 from aitester.services.chat import PreparedRun
-from aitester.memory.reme.manager import IndexBusyError, KbUnavailableError
+from aitester.kb.manager import IndexBusyError, KbUnavailableError
 from aitester.services.model_config import ConfigNotFoundError, ModelConfigService
 from aitester.services.pending import CallDecidedError, PendingGoneError, ResumeNotReadyError
 from aitester.services.project_config import ProjectConfigError
@@ -244,7 +244,7 @@ async def chat_send_stream(req: SendRequest, request: Request) -> StreamingRespo
 
 @router.post("/chat/approve", status_code=204)
 def chat_approve(req: ApproveRequest, request: Request) -> None:
-    """登记一条决策：204 无体。404=条目已不在（未知/已停/已重启），409=这条已答过。"""
+    """登记一条决策：204 无体。404=条目已不在（未知/已停/已摘除），409=这条已答过。"""
     service: ChatService = request.app.state.chat_service
     try:
         service.approve(req.run_id, req.call_id, req.decision, req.remember)
@@ -296,7 +296,7 @@ def _pending_info(entry) -> PendingRunInfo:
 @router.get("/chat/pending", response_model=PendingResponse)
 def chat_pending(request: Request, agent_id: str = Query(min_length=1),
                  project_id: str = Query(min_length=1)) -> PendingResponse:
-    """待批表（内存态，后端重启即空）：刷新与重开页面靠它恢复卡片、前缀文本与已答痕迹。
+    """待批表：运行期内存态，启动时由任务表 + 检查点重建；刷新/重启后卡片、前缀与过程行都能回来。
 
     按「智能体 × 项目」取而不是按会话（R14）：挂起那一轮一个字都没落盘（裁定 8），
     刷新后前端只知道当前智能体与项目，那条会话在项目侧根本查不到。
@@ -426,7 +426,7 @@ def capabilities_tool_enabled(
 
 
 def _kb(request: Request):
-    return request.app.state.memory_manager
+    return request.app.state.kb_manager
 
 
 def _kb_payload(resp) -> dict:

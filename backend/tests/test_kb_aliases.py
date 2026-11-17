@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from aitester.config import Settings
-from aitester.memory.reme.aliases import (
+from aitester.kb.aliases import (
     PROJECT_KB_DEFAULT,
     UnknownKbAlias,
     is_registered,

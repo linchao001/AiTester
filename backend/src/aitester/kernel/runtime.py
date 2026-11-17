@@ -75,7 +75,7 @@ def get_checkpointer() -> BaseCheckpointSaver:
     未绑定线程局部时退回进程内实现：单测、echo、历史折返这些不碰持久化的路径零改动。
 
     **不是业务 durable owner。** 检查点只服务「同一次 run 内」的图挂起；
-    跨回合的业务进度要持久就落项目目录的文件（会话行 + 运行日志）。
+    跨回合的业务进度要持久就落项目目录的文件（会话行）。
     run 终态必须 ``drop_thread``——检查点按设计不跨回合存活。
     """
     return getattr(_LOCAL, "saver", None) or _FALLBACK

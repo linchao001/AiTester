@@ -1,6 +1,7 @@
-"""待批注册表：run_id → 挂起中的回合。进程内内存态，后端重启即丢（spec 裁定 2）。
+"""待批注册表：run_id → 挂起中的回合。
 
-与 RunRegistry 同层同风格：只挂 app.state，不落盘、不鉴权、不设 TTL（裁定 10）。
+运行期是进程内内存态，不鉴权、不设 TTL；后端启动时由任务表 + 检查点重建
+（`ChatService.rebuild_pending`），所以刷新/重启后卡片还能回来。
 `run_id` 与 `thread_id` 全程同值（P4），续跑沿用同一个才有中断状态可接。
 """
 
@@ -23,7 +24,7 @@ RESUME_NOT_READY_DETAIL = "这条回答还在等你批准"
 
 
 class PendingGoneError(ValueError):
-    """条目不在表中（未知、已被停止摘除、或后端已重启）：路由按 404 落 detail。"""
+    """条目不在表中（未知或已被停止摘除）：路由按 404 落 detail。"""
 
     def __init__(self, detail: str) -> None:
         super().__init__(detail)
@@ -83,6 +84,14 @@ class PendingRegistry:
     def open(self, entry: PendingEntry) -> None:
         with self._lock:
             self._runs[entry.run_id] = entry
+
+    def rebuild(self, entry: PendingEntry) -> bool:
+        """启动恢复用：进程内已有同 run 的条目就不覆盖，返回是否真的补进表。"""
+        with self._lock:
+            if entry.run_id in self._runs:
+                return False
+            self._runs[entry.run_id] = entry
+            return True
 
     def peek(self, run_id: str) -> PendingEntry | None:
         with self._lock:
@@ -174,21 +183,6 @@ class PendingRegistry:
         """返回活对象：gate 拿到决策后往里加，判定函数读同一个集合。"""
         with self._lock:
             return self._remembered.setdefault(session_key, set())
-
-    def rebuild(self, entries: list[PendingEntry]) -> int:
-        """启动时从持久检查点 + 日志重建待批表：重启后那张卡还在，用户还能作答。
-
-        已存在同 run_id 的条目一律跳过：进程内新生成的 pending 优先，绝不被旧记录覆盖。
-        返回实际补入的条数（供启动日志报账）。
-        """
-        with self._lock:
-            added = 0
-            for entry in entries:
-                if entry.run_id in self._runs:
-                    continue
-                self._runs[entry.run_id] = entry
-                added += 1
-            return added
 
     def drop_session(self, session_id: str) -> list[PendingEntry]:
         """删会话级联（裁定 10 第三条）：返回被摘除的条目。

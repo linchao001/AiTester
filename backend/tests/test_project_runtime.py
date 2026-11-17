@@ -21,9 +21,9 @@ def test_runtime_roots(tmp_path: Path):
 
 
 def test_reme_paths_for_project_cwd_prefixes_and_idempotent():
-    raw = "命中 knowledge/business/wiki/a.md 与 daily/2026-10-10.md"
+    raw = "命中 knowledge/business/wiki/a.md 与 resource/a.png"
     got = reme_paths_for_project_cwd(raw)
     assert ".AiTester/knowledge/business/wiki/a.md" in got
-    assert ".AiTester/daily/2026-10-10.md" in got
+    assert ".AiTester/resource/a.png" in got
     assert reme_paths_for_project_cwd(got) == got
     assert reme_paths_for_project_cwd("") == ""

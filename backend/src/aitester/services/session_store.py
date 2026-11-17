@@ -113,8 +113,6 @@ class ChatMessage:
     steps: list[dict[str, Any]] | None = None
     # 第 4 片：被停止的回答。老 jsonl 行没这个键 → from_dict 读缺省 False，零迁移
     stopped: bool = False
-    # 产出这一行的运行 id：前端凭它回放该次 run 的子图过程（老行缺省空串，零迁移）
-    run_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         # 顺序对齐 Reme 样例，其后是 AiTester 扩展；刻意不含 ts
@@ -128,7 +126,6 @@ class ChatMessage:
             "session_id": self.session_id,
             "steps": self.steps,
             "stopped": self.stopped,
-            "run_id": self.run_id,
         }
 
     @staticmethod
@@ -158,7 +155,6 @@ class ChatMessage:
             session_id=str(raw.get("session_id") or ""),
             steps=steps if isinstance(steps, list) else None,
             stopped=raw.get("stopped") is True,   # 只认真 True，脏数据不伪装成被停止
-            run_id=str(raw.get("run_id") or ""),
         )
 
 
@@ -361,7 +357,6 @@ class SessionStore:
         content: str,
         steps: list[dict[str, Any]] | None = None,
         stopped: bool = False,
-        run_id: str = "",
     ) -> None:
         path = self._path(session_id)
         created_at = _now_iso()
@@ -376,7 +371,7 @@ class SessionStore:
                 role=role, content=content, ts=ts,
                 name=role, id=_new_message_id(), created_at=created_at,
                 agent_id=agent_id, session_id=session_id,
-                steps=steps or None, stopped=stopped, run_id=run_id,
+                steps=steps or None, stopped=stopped,
             ).to_dict()
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as fh:

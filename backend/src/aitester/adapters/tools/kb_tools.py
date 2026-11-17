@@ -1,4 +1,4 @@
-"""知识库工具：经 RemeMemoryManager（记忆层）调用共享 KB 的检索与写入 job。"""
+"""知识库工具：经 KbManager（知识库层）调用共享 KB 的检索与写入 job。"""
 
 from __future__ import annotations
 

@@ -1,6 +1,6 @@
 """ReMe 进程内嵌管理器：专属事件循环线程 + 按 workspace 路径的实例池。
 
-记忆层生命周期中枢（个人记忆 + 知识库）。裁定依据：
+只服务共享知识库。裁定依据：
 spec 2026-10-11-reme-workspace-project-dir-design.md（覆盖旧 (project, agent) 池）；
 项目 workspace 落点见 project_runtime（``{dir}/.AiTester``）。
 """
@@ -14,9 +14,9 @@ from concurrent.futures import Future
 from pathlib import Path
 from typing import Any, Callable
 
-from aitester.memory.reme.config import KbConfig, build_reme_config
-from aitester.memory.reme.node_schema import NODE_BUCKETS
-from aitester.memory.reme.paths import resolve_kb_root
+from aitester.kb.config import KbConfig, build_reme_config
+from aitester.kb.node_schema import NODE_BUCKETS
+from aitester.kb.paths import resolve_kb_root
 from aitester.project_runtime import project_runtime_root
 
 DEFAULT_CONSOLE_AGENT = "console"
@@ -27,7 +27,7 @@ ProjectDirResolver = Callable[[str], str | Path]
 
 
 class KbUnavailableError(RuntimeError):
-    """知识库 / Reme 记忆实例未启用或不可用。"""
+    """知识库实例未启用或不可用。"""
 
 
 class IndexBusyError(RuntimeError):
@@ -54,17 +54,14 @@ def _ensure_node_buckets(cfg: KbConfig) -> None:
         (root / bucket).mkdir(parents=True, exist_ok=True)
 
 
-class RemeMemoryManager:
+class KbManager:
     def __init__(
         self,
         settings: Any,
-        data_dir: Path | None = None,
         *,
         project_dir_resolver: ProjectDirResolver | None = None,
     ) -> None:
         self._settings = settings
-        # data_dir 曾用于 _platform fallback；现忽略，保留形参兼容旧调用方
-        del data_dir
         self._project_dir_resolver = project_dir_resolver
         # 池键 = 解析后的 workspace 绝对路径（同路径共享一实例；agent_id 不参与）
         self._apps: dict[str, Any] = {}
@@ -121,7 +118,7 @@ class RemeMemoryManager:
             return
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(
-            target=self._run_loop, name="reme-memory-loop", daemon=True
+            target=self._run_loop, name="reme-kb-loop", daemon=True
         )
         self._thread.start()
         self._started = True
@@ -206,21 +203,6 @@ class RemeMemoryManager:
     async def _run(self, project_id: str, agent_id: str, name: str, kwargs: dict):
         app = await self._get_app(project_id, agent_id)
         return await app.run_job(name, **kwargs)
-
-    async def _inject_llm(self, project_id: str, agent_id: str, model: Any) -> None:
-        """把 AiTester 聊天对象注入 as_llm（Reme LangChainChatModel 适配）。"""
-        app = await self._get_app(project_id, agent_id)
-        await app.update_component("as_llm", "default", model=model)
-
-    def inject_llm(
-        self,
-        model: Any,
-        *,
-        project_id: str = "",
-        agent_id: str = DEFAULT_CONSOLE_AGENT,
-        timeout: float = 60.0,
-    ) -> None:
-        self._submit(self._inject_llm(project_id, agent_id, model)).result(timeout)
 
     def run_job_sync(
         self,

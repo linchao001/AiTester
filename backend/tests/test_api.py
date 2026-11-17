@@ -88,15 +88,15 @@ def test_chat_echo_rejects_empty_message() -> None:
 
 
 def test_send_uses_injected_provider_and_deltas_match_reply(tmp_path: Path) -> None:
-    # memory_manager 显式给无开关替身（同 test_chat_stream_api._app 口径）：不传则 create_app
-    # 现装真 RemeMemoryManager（kb_enabled 缺省 True）→ case_design 翻进 loop 而非直通，
+    # kb_manager 显式给无开关替身（同 test_chat_stream_api._app 口径）：不传则 create_app
+    # 现装真 KbManager（kb_enabled 缺省 True）→ case_design 翻进 loop 而非直通，
     # 本用例锁的「注入 provider 的纯回合」文案会变（T9 接线实测）
     application = create_app(
         model_config_path=tmp_path / "m.json",
         capability_config_path=tmp_path / "c.cap.json",
         projects_path=tmp_path / "p.json",
         settings=Settings(_env_file=None),
-        memory_manager=_NoopKbManager(),
+        kb_manager=_NoopKbManager(),
     )
     assert isinstance(application.state.agent_runtime, AgentRuntime)
     application.state.chat_service = ChatService(
@@ -179,7 +179,7 @@ def test_send_uses_agent_prompt_and_default_agent_id(tmp_path: Path) -> None:
         capability_config_path=tmp_path / "c.cap.json",
         projects_path=tmp_path / "p.json",
         settings=Settings(_env_file=None),
-        memory_manager=_NoopKbManager(),   # 直通缝：同上（不传则真 manager 把本回合翻进 loop）
+        kb_manager=_NoopKbManager(),   # 直通缝：同上（不传则真 manager 把本回合翻进 loop）
     )
     application.state.chat_service = ChatService(
         provider=_SpyProvider(),
@@ -190,7 +190,8 @@ def test_send_uses_agent_prompt_and_default_agent_id(tmp_path: Path) -> None:
     # 请求体不带 agent_id 时取 SendRequest 默认值 case_design；系统提示词来自 md
     assert _stream_reply(TestClient(application),
                          {"session_id": "s4", "message": "生成登录用例", "project_id": pid})["reply"] == "[spy] 收到"
-    assert str(seen[0][0].content) == find_agent("case_design").prompt
+    # md 提示词逐字打头；绑了项目后其后可附记忆段
+    assert str(seen[0][0].content).startswith(find_agent("case_design").prompt)
 
 
 def test_send_without_configured_default_returns_400(tmp_path: Path) -> None:
@@ -255,8 +256,8 @@ def test_chat_service_is_per_app_instance(tmp_path: Path) -> None:
     assert resp.status_code == 200
     resp_b = client_b.post("/api/chat/echo", json={"session_id": "other", "message": "hi"})
     assert resp_b.status_code == 200
-    assert app_a.state.chat_service.memory.recall("iso")
-    assert app_b.state.chat_service.memory.recall("iso") == []
+    assert app_a.state.chat_service._echo_history.get("iso")
+    assert app_b.state.chat_service._echo_history.get("iso") is None
 
 
 def test_models_view_masks_key(tmp_path: Path) -> None:

@@ -1,5 +1,18 @@
 # SQLite 运行日志与持久化检查点 实施计划
 
+> **修订记录（后续）**：本计划原定的「自实现检查点 saver、不引 `langgraph-checkpoint-sqlite`」
+> 已按项目原则「优先用 LangChain 官方能力搭架构」推翻。现依赖 `langgraph-checkpoint-sqlite>=3.1.3`
+> （实测解析为 `langgraph-checkpoint` 4.3.2 + `aiosqlite` 0.22.1 + `sqlite-vec` 0.1.9，均有 wheel），
+> `kernel/sqlite_saver.py` 已删除，统一使用官方 `langgraph.checkpoint.sqlite.SqliteSaver`
+> （经 `services/journal_registry.open_saver` 注入跨线程连接）。下文 Task 5 与相关约束保留为
+> 历史记录，不再代表当前实现；升级前留下的旧表 `checkpoint` / `checkpoint_write` 不再读取，
+> 因此升级时仍在等人批的 run 会被启动恢复标为 `abandoned`。
+
+> **修订记录（二）**：记录态（`run` / `run_event` 两张表、`RunJournal`、run 回放端点、
+> 前端 `applyJournal`、启动时从日志重建待批表）已整体删除——只保留检查点能力。
+> `services/journal_registry.py` 改为 `services/checkpoint_registry.py`，启动时清理残留检查点线程；
+> 进程重启后待批卡不再恢复。下文涉及日志与重启重建的段落均为历史记录。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 让子图的工作过程落进 SQLite 运行日志，并把 LangGraph 检查点从进程内存换到项目级 SQLite，从而支持前端回放与进程重启后续跑，同时保持子图上下文隔离不变。
@@ -12,7 +25,8 @@
 
 ## Global Constraints
 
-- `langgraph-checkpoint` 版本锁在 **4.2.0**。不得引入 `langgraph-checkpoint-sqlite`——实测它会强升到 4.3.2 并带入原生包 `sqlite-vec`（需编译）。检查点 saver 自实现，仅依赖标准库 `sqlite3`。
+- ~~`langgraph-checkpoint` 版本锁在 **4.2.0**。不得引入 `langgraph-checkpoint-sqlite`——实测它会强升到 4.3.2 并带入原生包 `sqlite-vec`（需编译）。检查点 saver 自实现，仅依赖标准库 `sqlite3`。~~
+  **已修订（见文首）**：改用官方 `langgraph-checkpoint-sqlite`，接受 `langgraph-checkpoint` 4.3.2 与 `sqlite-vec`（有 wheel，无需本地编译）。
 - SQLite 文件位置：`{project.dir}/.AiTester/store.db`。项目目录必须保持自包含（拷走即搬家，删除即清空）。
 - 所有业务表必须带 `user_id TEXT NOT NULL DEFAULT 'local'` 列，且**每次查询都带它做过滤**。本期不做鉴权、不建用户表；将来接 SSO 时只填值，不改表结构。`user_id` 由 `ProjectService` 侧的一个常量入口提供，不允许散落字面量。
 - 事件词表沿用 `kernel/events.py` 的六个词（`delta`/`call`/`wait`/`step`/`draft`/`finish`）。**不新增第七个词**，只给已有事件补 `stage` 字段。`delta` 不入库（逐字刷屏，无语义价值）。

@@ -36,7 +36,7 @@ def _app(tmp_path: Path):
         capability_config_path=tmp_path / "c.cap.json",
         projects_path=tmp_path / "p.json",
         settings=Settings(_env_file=None, kb_bases_dir=str(tmp_path / "bases")),
-        memory_manager=_NoopKbManager(),
+        kb_manager=_NoopKbManager(),
     )
 
 

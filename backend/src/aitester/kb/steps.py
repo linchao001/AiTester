@@ -21,7 +21,7 @@ import yaml
 from reme.knowledge.store import kb_root
 from reme.steps.base_step import BaseStep
 
-from aitester.memory.reme.node_schema import ID_RE, LAYER_BUCKET, TYPE_PREFIX
+from aitester.kb.node_schema import ID_RE, LAYER_BUCKET, TYPE_PREFIX
 
 _FRONT_RE = re.compile(r"^---\r?\n(.*?)\r?\n---\r?\n", re.DOTALL)
 

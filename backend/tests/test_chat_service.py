@@ -14,7 +14,11 @@ from aitester.services.capability_config import CapabilityConfigService
 from aitester.services.model_config import ModelConfigService
 from aitester.services.project_config import ProjectConfigError, ProjectService
 from aitester.services.session_locator import SessionLocator
-from aitester.services.session_store import SessionStoreError, open_session_store
+from aitester.services.session_store import (
+    SessionStore,
+    SessionStoreError,
+    open_session_store,
+)
 from aitester.storage import FileJsonConfigRepository
 from streaming_fakes import CHUNK_CHARS, ChunkedStreamMixin
 
@@ -66,7 +70,7 @@ def test_echo_remembers_previous_turn() -> None:
     svc = ChatService()
     svc.echo("s1", "第一句")
     svc.echo("s1", "第二句")
-    history = svc.memory.recall("s1")
+    history = svc._echo_history["s1"]
     assert [m["content"] for m in history] == ["第一句", "[mock] 第一句", "第二句", "[mock] 第二句"]
     assert svc.repo.get("session:s1") == {"session_id": "s1", "last_reply": "[mock] 第二句"}
 
@@ -93,14 +97,14 @@ def test_send_scopes_history_by_agent_and_session(tmp_path, project) -> None:
     svc = ChatService(provider=MockProvider(), agent_runtime=_runtime(tmp_path),
                       projects=svc_proj)
     svc.send("s1", "生成用例", "case_design", pid)
-    assert svc.memory.recall("case_design:s1")
-    assert svc.memory.recall("s1") == []  # 与 echo 的裸键互不串
     assert svc.repo.get("session:case_design:s1") == {
         "session_id": "case_design:s1",
         "last_reply": "[mock] 生成用例",
     }
+    # s1 不是 sess_ 形态：临时键不落盘，历史也不跨请求保留
+    assert svc.repo.get("session:s1") is None
     svc.echo("s1", "echo 一句")
-    assert [m["content"] for m in svc.memory.recall("s1")] == ["echo 一句", "[mock] echo 一句"]
+    assert [m["content"] for m in svc._echo_history["s1"]] == ["echo 一句", "[mock] echo 一句"]
 
 
 def test_send_requires_agent_runtime(project) -> None:
@@ -138,7 +142,8 @@ def test_send_uses_agent_system_prompt_from_md(tmp_path, project) -> None:
     result = svc.send("s1", "生成用例", "case_design", pid)
     assert result["reply"] == "[spy] 收到"
     assert type(seen[0][0]).__name__ == "SystemMessage"
-    assert str(seen[0][0].content) == find_agent("case_design").prompt
+    # 主提示词逐字保留在最前，其后可附加记忆段（绑了项目才会有）
+    assert str(seen[0][0].content).startswith(find_agent("case_design").prompt)
 
 
 def test_send_resolves_default_from_model_config(
@@ -222,13 +227,12 @@ def test_send_passes_drafts_through(tmp_path, project):
 
 from types import SimpleNamespace
 
-from aitester.memory import FileMemoryStore, InMemoryMemoryStore
 from aitester.agents.case_design import CASE_DESIGN_ORCHESTRATION, react_orchestration
 from aitester.services.agent_runtime import AgentInstance
 
 
 def _sentinel_runtime():
-    """provider 解析与记忆选型互不相关：假 runtime 只把注入的 provider 原样回出来。
+    """provider 解析与回合装配互不相关：假 runtime 只把注入的 provider 原样回出来。
 
     CASE_DESIGN_ORCHESTRATION 用真实单节点拓扑（tools=[] 退化为直答）：裁剪断言要看进 prompt 的
     langchain 消息对象，echo 路径（provider.complete，收 dict）抓不到。
@@ -253,16 +257,16 @@ def _recording_runtime():
 
 
 class _RecordingService(ChatService):
-    """抓 prepare 产出的 memory 实例：装配裁定（文件/进程内）只能在此处验。"""
+    """抓 prepare 产出的会话存储：落盘装配（有 store / 临时键无 store）只能在此处验。"""
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        self.seen_memory: list[object] = []
+        self.seen_store: list[object] = []
 
     def prepare(self, session_id: str, message: str, agent_id: str,
                 project_id: str = "", perm_mode: str = DEFAULT_PERM_MODE):
         prepared = super().prepare(session_id, message, agent_id, project_id, perm_mode)
-        self.seen_memory.append(prepared.memory)
+        self.seen_store.append(prepared.session_store)
         return prepared
 
 
@@ -275,7 +279,7 @@ def test_send_with_empty_session_id_generates_sess_id(tmp_path, project) -> None
     result = svc.send("", "生成登录用例", "case_design", pid)
     assert result["session_id"].startswith("sess_")
     assert result["title"] == "生成登录用例"
-    assert isinstance(svc.seen_memory[0], FileMemoryStore)  # 新会话走文件记忆
+    assert isinstance(svc.seen_store[0], SessionStore)  # 新会话走项目会话存储
 
 
 def test_failed_send_leaves_no_session_on_disk(tmp_path, project) -> None:
@@ -302,7 +306,7 @@ def test_send_with_temporary_key_stays_in_memory(tmp_path, project) -> None:
     result = svc.send("kb-console", "hi", "case_design", pid)  # 非 sess_ 形态：临时键
     assert result["session_id"] == "kb-console"
     assert result["title"] == ""                          # 临时键不在索引里
-    assert isinstance(svc.seen_memory[0], InMemoryMemoryStore)
+    assert svc.seen_store[0] is None                      # 临时键不落盘
     assert loc.for_agent(pid, "case_design").list("case_design", pid) == []
 
 
@@ -322,7 +326,7 @@ def test_platform_agent_never_uses_file_memory(tmp_path, project) -> None:
                             projects=svc_proj)
     svc.agent_runtime = _sentinel_runtime()
     svc.send("kb-console", "hi", "kb_assistant", pid)
-    assert isinstance(svc.seen_memory[0], InMemoryMemoryStore)
+    assert svc.seen_store[0] is None                      # 平台智能体临时键同样不落盘
 
 
 def test_history_is_trimmed_to_last_history_max(tmp_path, project) -> None:
@@ -364,7 +368,7 @@ def test_history_is_trimmed_to_last_history_max(tmp_path, project) -> None:
 
 def test_kb_assistant_injects_no_history_by_default(tmp_path, project) -> None:
     """知识库助手默认零历史注入：既往对话只落盘，需要时由 recall_session_history 按需召回。"""
-    svc_proj, pid, _ = project
+    svc_proj, pid, root = project
     seen: list[list] = []
 
     class _SpyProvider(ChunkedStreamMixin):
@@ -384,16 +388,18 @@ def test_kb_assistant_injects_no_history_by_default(tmp_path, project) -> None:
     svc = ChatService(provider=_SpyProvider(), sessions=_locator(svc_proj),
                       projects=svc_proj)
     svc.agent_runtime = _sentinel_runtime()
-    key = "kb_assistant:kb-console"
+    store = open_session_store(root, "kb_assistant")
+    sid = store.new_id()
+    store.create(sid, "kb_assistant", pid, "标题")
     for i in range(10):
-        svc.memory.save(key, "user", f"问{i}")
-        svc.memory.save(key, "assistant", f"答{i}")
-    svc.send("kb-console", "新问题", "kb_assistant", pid)
+        store.append(sid, "user", f"问{i}")
+        store.append(sid, "assistant", f"答{i}")
+    svc.send(sid, "新问题", "kb_assistant", pid)
     contents = [m.content for m in seen[0]]
     # 默认不把历史注入 prompt：进模型的只有 [system] + [本轮 user]
     assert contents == ["p", "新问题"]
     # 既往对话仍全量落盘（原 20 + 本轮 user/assistant），供按需召回
-    assert len(svc.memory.recall(key)) == 22
+    assert len(store.messages(sid)) == 22
 
 
 def test_send_stores_failed_tool_step(tmp_path, project) -> None:

@@ -1,6 +1,6 @@
 """服务层：业务门面。
 
-ChatService 延迟导出，避免 ``memory.session.file_memory → services → chat → memory`` 成环。
+ChatService 延迟导出，避免 ``services.chat → session_store / pending`` 在包初始化期回指 services。
 """
 
 from aitester.services.capability_config import CapabilityConfigService

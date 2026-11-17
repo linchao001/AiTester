@@ -1,4 +1,4 @@
-from aitester.memory.reme.config import KbConfig, build_reme_config
+from aitester.kb.config import KbConfig, build_reme_config
 
 
 def test_bm25_only_without_api_key():
@@ -14,32 +14,29 @@ def test_bm25_only_without_api_key():
         "status", "list_knowledge_bases", "knowledge_search",
         "save_to_knowledge", "reindex", "index_sync", "list_knowledge_inbox",
         "promote_knowledge_inbox", "merge_knowledge_inbox", "reject_knowledge_inbox",
-        "index_update_loop", "search", "auto_memory",
+        "index_update_loop",
     }
     # spec 裁定4：后台索引环（index_update_loop），读侧各实例秒级收敛
     loop = cfg["jobs"]["index_update_loop"]
     assert loop["backend"] == "background"
     step_backends = [s["backend"] for s in loop["steps"]]
     assert step_backends == ["init_changes_step", "watch_changes_step"]
-    joined = " ".join(str(p).replace("\\", "/") for p in loop["watch_dirs"])
-    assert "/daily" in joined and "/digest" in joined
     # index_sync 必须挂节点桶绝对路径（否则冷索引会扫到 0）
     sync = cfg["jobs"]["index_sync"]
     assert sync["backend"] == "base"
     assert [s["backend"] for s in sync["steps"]] == ["init_changes_step"]
     sync_dirs = " ".join(str(p).replace("\\", "/") for p in sync["watch_dirs"])
-    assert "knowledge" in sync_dirs and "/daily" in sync_dirs
+    assert "knowledge" in sync_dirs
 
 
-def test_build_reme_config_includes_personal_memory_jobs():
+def test_build_reme_config_has_no_personal_memory_jobs():
+    """个人记忆已下线：KB 配置里不再有 search / auto_memory，也不再注入 as_llm。"""
     cfg = build_reme_config(KbConfig(workspace_dir="/tmp/ws"))
-    assert cfg["jobs"]["search"]["steps"][0]["backend"] == "search_step"
-    assert cfg["jobs"]["auto_memory"]["steps"][0]["backend"] == "auto_memory_step"
-    assert cfg["components"]["as_llm"]["default"]["backend"] == "langchain"
-    assert cfg["components"]["agent_wrapper"]["default"]["backend"] == "agentscope"
+    assert "search" not in cfg["jobs"]
+    assert "auto_memory" not in cfg["jobs"]
+    assert "as_llm" not in cfg["components"]
+    assert "agent_wrapper" not in cfg["components"]
     assert "file_catalog" in cfg["components"]
-
-
 
 def test_embedding_injected_when_key_present():
     cfg = build_reme_config(KbConfig(

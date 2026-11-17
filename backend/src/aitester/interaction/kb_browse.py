@@ -24,7 +24,7 @@ from aitester.interaction.browse_common import (
     resolve_within,
     stat_item,
 )
-from aitester.memory.reme.paths import is_hidden, mtime_ms
+from aitester.kb.paths import is_hidden, mtime_ms
 from aitester.project_runtime import knowledge_mount
 from aitester.services.model_config import ConfigNotFoundError
 from aitester.services.project_config import ProjectService
