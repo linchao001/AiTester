@@ -532,6 +532,11 @@
   .page-state h2{font-size:15px;font-weight:700}
   .page-state p{font-size:12.5px;line-height:1.75;color:var(--text-2);max-width:40ch}
   .page-state .acts{display:flex;gap:8px;align-items:center;margin-top:5px}
+  /* 知识库独立页：嵌入内容铺满导航栏以下的整个区域，不保留页边距与浮窗。 */
+  .kb-full{position:relative;height:calc(100vh - 56px);overflow:hidden;background:#fff}
+  .kb-frame{display:block;width:100%;height:100%;border:none;background:#fff}
+  .kb-mask{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(250,246,240,.96)}
+  .kb-mask .page-state{margin:0}
   /* 4) 「本地文件目录」那行的按钮会被同排输入框挤到换行（窄窗口下「📁 浏览…」断成两行），
         故不参与收缩。选择器弹窗本身由本机后端负责，前端这里没有任何新增形态。 */
   .field .ro .mini-btn{flex:none;white-space:nowrap}
@@ -601,3 +606,65 @@
   .dep-field{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;color:#5c554b;white-space:nowrap}
   .dep-field select{border:1px solid var(--line);border-radius:999px;padding:5px 10px;font-size:12.5px;background:#fff;color:inherit;max-width:240px}
   .dep-field select:focus{outline:none;border-color:var(--primary)}
+  /* 7) 设置 · 知识库页（原型无此页）：顶部状态横幅 + 四项配置状态卡 + 分组表单。
+        形态复用既有视觉语言（--primary-soft 渐变、12/14px 圆角、同款柔和阴影、
+        .btn-primary），只补本页独有的布局，零新增色值。 */
+  .kn-page{display:flex;flex-direction:column;gap:16px}
+  /* 右栏是限高滚动容器：纵向 flex 子项默认会被压缩（hero/表单卡塌成一条），必须禁收缩 */
+  .kn-page>*{flex:none}
+  .kn-hero{position:relative;overflow:hidden;display:flex;align-items:center;gap:16px;
+    border:1px solid #f3d9b8;border-radius:14px;padding:18px 20px;
+    background:linear-gradient(135deg,#fffaf2 0%,var(--primary-soft) 58%,#fbe4cb 100%)}
+  .kn-hero::after{content:"";position:absolute;right:-46px;top:-70px;width:210px;height:210px;
+    border-radius:50%;background:rgba(240,140,46,.12);pointer-events:none}
+  .kn-hero-ico{position:relative;z-index:1;flex:none;width:46px;height:46px;border-radius:13px;
+    display:flex;align-items:center;justify-content:center;font-size:23px;background:#fff;
+    box-shadow:0 6px 16px rgba(224,123,30,.18)}
+  .kn-hero-main{position:relative;z-index:1;flex:1;min-width:0}
+  .kn-hero-title{display:flex;align-items:center;gap:9px;font-size:15px;font-weight:800;color:#4a443a}
+  .kn-hero-sub{margin-top:5px;font-size:12px;line-height:1.7;color:#7a6a55}
+  .kn-hero .btn-primary{position:relative;z-index:1;flex:none;text-decoration:none;white-space:nowrap}
+  .kn-pill{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:2px 9px;
+    font-size:11px;font-weight:700;white-space:nowrap}
+  .kn-pill.on{background:#e5f4ea;color:var(--ok)}
+  .kn-pill.off{background:#fdecea;color:var(--fail)}
+  .kn-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+  .kn-stat{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px;
+    box-shadow:0 2px 8px rgba(60,45,20,.05);min-width:0}
+  .kn-stat .k{display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;color:var(--text-2)}
+  .kn-stat .dot{width:7px;height:7px;border-radius:50%;background:#d5ccbf;flex:none}
+  .kn-stat.ok .dot{background:var(--ok);box-shadow:0 0 0 3px rgba(59,165,93,.14)}
+  .kn-stat .v{margin-top:6px;font:12px/1.5 Consolas,monospace;color:#4a443a;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .kn-stat:not(.ok) .v{color:#b3a99a}
+  .kn-card{background:#fff;border:1px solid var(--line);border-radius:14px;
+    box-shadow:0 2px 10px rgba(60,45,20,.05);overflow:hidden}
+  .kn-card-head{display:flex;align-items:flex-start;gap:12px;padding:16px 20px 14px;
+    border-bottom:1px solid #f1ebe1;background:#fdfbf7}
+  .kn-card-head h2{font-size:13.5px;font-weight:800;color:#3f3a32}
+  .kn-card-head p{margin-top:4px;font-size:11.5px;line-height:1.65;color:var(--text-2)}
+  .kn-live{margin-left:auto;flex:none;display:inline-flex;align-items:center;gap:5px;
+    border-radius:999px;padding:3px 10px;font-size:11px;font-weight:700;white-space:nowrap;
+    color:var(--primary-deep);background:var(--primary-soft);border:1px solid #f3d9b8}
+  .kn-live::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--primary)}
+  .kn-form{display:flex;flex-direction:column;gap:16px;padding:18px 20px 20px}
+  .kn-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .kn-field{display:flex;flex-direction:column;gap:6px;min-width:0}
+  .kn-field>label{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:700;color:#4a443a}
+  .kn-field input{border:1px solid var(--line);border-radius:10px;padding:9px 12px;font-size:12.5px;
+    background:#fff;color:var(--text);outline:none;transition:border-color .15s,box-shadow .15s}
+  .kn-field input::placeholder{color:#b9b0a3}
+  .kn-field input:focus{border-color:var(--primary);box-shadow:0 0 0 3px rgba(240,140,46,.14)}
+  .kn-field input:disabled{background:#f7f4ee;color:#a9a196}
+  .kn-help{font-size:11px;line-height:1.6;color:var(--text-2)}
+  .kn-tag{max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+    font-size:10.5px;font-weight:700;color:var(--ok);background:#e5f4ea;border-radius:5px;padding:1px 6px}
+  .kn-tag.miss{color:var(--fail);background:#fdecea}
+  .kn-actions{display:flex;align-items:center;gap:12px;margin-top:2px;padding-top:14px;
+    border-top:1px dashed var(--line)}
+  .kn-tip{font-size:12px;color:var(--text-2)}
+  @media (max-width:860px){
+    .kn-grid{grid-template-columns:1fr}
+    .kn-hero{flex-wrap:wrap}
+    .kn-hero .btn-primary{margin-left:62px}
+  }

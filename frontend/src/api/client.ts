@@ -270,6 +270,36 @@ export function postMemoryReload(): Promise<MemoryConfigResponse> {
   return apiFetch<MemoryConfigResponse>("/api/memory/reload", { method: "POST" });
 }
 
+/** 知识库层配置：发布密钥只回掩码，留空提交表示保持不变。 */
+export interface KnowledgeConfigResponse {
+  base_url: string;
+  channel_id: string;
+  host_origin: string;
+  has_token: boolean;
+  token_masked: string;
+}
+
+export interface KnowledgeConfigUpdate {
+  base_url?: string;
+  channel_id?: string;
+  host_origin?: string;
+  publish_token?: string;
+}
+
+export function getKnowledgeConfig(): Promise<KnowledgeConfigResponse> {
+  return apiFetch<KnowledgeConfigResponse>("/api/kb/config");
+}
+
+export function putKnowledgeConfig(
+  update: KnowledgeConfigUpdate,
+): Promise<KnowledgeConfigResponse> {
+  return apiFetch<KnowledgeConfigResponse>("/api/kb/config", {
+    method: "PUT",
+    headers: JSON_HEADERS,
+    body: JSON.stringify(update),
+  });
+}
+
 export function putAgentDefaultModel(
   agentId: string,
   uid: string,

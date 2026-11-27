@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # 应用级配置与运行期数据的唯一家目录：跨项目共享，不进代码仓库。
@@ -39,6 +40,12 @@ class Settings(BaseSettings):
     embedding_base_url: str = DEFAULT_EMBEDDING_BASE_URL
     embedding_model: str = DEFAULT_EMBEDDING_MODEL
     embedding_dimensions: int = 1024
+
+    # WeKnora 安全嵌入：发布密钥只由服务端用于交换短效会话令牌
+    weknora_base_url: str = "http://localhost"
+    weknora_channel_id: str = "bcf00efd-4b68-41ab-9de8-2222becc246b"
+    weknora_publish_token: SecretStr = SecretStr("")
+    weknora_host_origin: str = "http://localhost:5173"
 
 
 @lru_cache

@@ -8,7 +8,16 @@ from aitester.services.project_config import ProjectService
 from aitester.storage import FileJsonConfigRepository
 
 # 对应 aitester/config.py 的 Settings 字段（pydantic-settings 默认按大写字段名读环境变量）。
-_SETTINGS_ENV_VARS = ("HOST", "PORT", "DEEPSEEK_API_KEY", "DASHSCOPE_API_KEY")
+_SETTINGS_ENV_VARS = (
+    "HOST",
+    "PORT",
+    "DEEPSEEK_API_KEY",
+    "DASHSCOPE_API_KEY",
+    "WEKNORA_BASE_URL",
+    "WEKNORA_CHANNEL_ID",
+    "WEKNORA_PUBLISH_TOKEN",
+    "WEKNORA_HOST_ORIGIN",
+)
 
 
 @pytest.fixture

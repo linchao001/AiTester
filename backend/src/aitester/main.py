@@ -13,6 +13,8 @@ from aitester.interaction.pick_dir import router as pick_dir_router
 from aitester.interaction.project_browse import router as project_browse_router
 from aitester.interaction.projects import router as projects_router
 from aitester.interaction.router import router
+from aitester.knowledge import WeKnoraClient, router as knowledge_router
+from aitester.knowledge.config import KnowledgeConfigService
 from aitester.interaction.sessions import router as sessions_router
 from aitester.services import CapabilityConfigService, ChatService
 from aitester.services.agent_runtime import AgentRuntime
@@ -105,6 +107,7 @@ def create_app(
     devices_path: Path | None = None,
     deploy_dir: Path | None = None,
     memory_config_path: Path | None = None,
+    knowledge_config_path: Path | None = None,
     settings: Settings | None = None,
 ) -> FastAPI:
     s = settings or get_settings()
@@ -139,6 +142,13 @@ def create_app(
         s,
     )
     memory_service = MemoryService(memory_config, s, model_config)
+    # 知识库层配置：落 ~/.AiTester/knowledge_config.json；缺文件时以 .env 为种子且不落盘
+    knowledge_config = KnowledgeConfigService(
+        FileJsonConfigRepository(
+            knowledge_config_path or root / "knowledge_config.json"
+        ),
+        s,
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -163,6 +173,9 @@ def create_app(
     application.state.memory_config = memory_config
     application.state.memory = memory_service
     application.state.file_observations = FileObservationStore()
+    # 知识库层：所有 WeKnora REST 调用共用同一份可配置的服务地址
+    application.state.knowledge_config = knowledge_config
+    application.state.knowledge = WeKnoraClient(knowledge_config)
     application.state.agent_runtime = AgentRuntime(
         capability_config, model_config, application.state.file_observations
     )
@@ -191,6 +204,7 @@ def create_app(
     application.include_router(deploy_router)
     application.include_router(project_browse_router)
     application.include_router(sessions_router)
+    application.include_router(knowledge_router)
     return application
 
 
