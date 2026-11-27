@@ -31,6 +31,10 @@ def test_capabilities_seed_view(tmp_path: Path) -> None:
         "pwsh",
         "bash",
         "web_search",
+        "kb_search",
+        "kb_list_kbs",
+        "kb_list_documents",
+        "kb_download",
     ]
     assert [a["id"] for a in body["agents"]] == ["case_design"]
     agent = body["agents"][0]

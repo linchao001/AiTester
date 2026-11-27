@@ -15,6 +15,7 @@ from aitester.adapters.tools.base import AiTooler
 from aitester.adapters.tools.file_tools import FileObservationStore
 from aitester.agents.case_design import CASE_DESIGN_ORCHESTRATION
 from aitester.kernel import Orchestration
+from aitester.knowledge.client import WeKnoraClient
 from aitester.services.capability_config import CapabilityConfigService
 from aitester.services.model_config import ConfigNotFoundError, ModelConfigService
 
@@ -50,10 +51,12 @@ class AgentRuntime:
         capability: CapabilityConfigService,
         model_config: ModelConfigService,
         observations: FileObservationStore | None = None,
+        kb_client: WeKnoraClient | None = None,
     ) -> None:
         self._capability = capability
         self._model_config = model_config
         self._observations = observations if observations is not None else FileObservationStore()
+        self._kb_client = kb_client
 
     def build(
         self,
@@ -85,6 +88,7 @@ class AgentRuntime:
                 cwd=cwd,
                 session_id=f"{agent_id}:{session_id}",
                 observed=self._observations,
+                kb_client=self._kb_client,
             )
             tools = registry.get_many(state["tool_ids"])
 

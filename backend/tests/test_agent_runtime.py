@@ -140,6 +140,7 @@ def test_registry_uses_given_cwd_and_shared_observations(
         cwd: str = ".",
         session_id: str = "default",
         observed: Any = None,
+        **_kwargs: Any,
     ) -> Any:
         captured.update(
             {"cwd": cwd, "session_id": session_id, "observed": observed}
@@ -174,6 +175,7 @@ def test_registry_uses_project_cwd_when_given(
         cwd: str = ".",
         session_id: str = "default",
         observed: Any = None,
+        **_kwargs: Any,
     ) -> Any:
         captured.update(
             {"cwd": cwd, "session_id": session_id, "observed": observed}

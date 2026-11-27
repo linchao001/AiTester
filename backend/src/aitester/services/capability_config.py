@@ -94,6 +94,39 @@ TOOL_CATALOG: list[dict[str, Any]] = [
         "os": "全平台",
         "desc": "按关键词搜索公网，返回标题、链接与摘要，用于查官方文档、错误码与版本变更说明。",
     },
+    {
+        "id": "kb_search",
+        "group": "知识库工具",
+        "icon": "📚",
+        "label": "kb_search",
+        "os": "全平台",
+        "desc": "用知识库的同一条召回+rerank 流程检索业务规则、字段口径、历史缺陷等；"
+                "需要先在「设置 → 知识库」配置 API Key。",
+    },
+    {
+        "id": "kb_list_kbs",
+        "group": "知识库工具",
+        "icon": "🗂",
+        "label": "kb_list_kbs",
+        "os": "全平台",
+        "desc": "列出当前 API Key 可见的知识库（id / 名称 / 描述），供 kb_search 与 kb_list_documents 选用。",
+    },
+    {
+        "id": "kb_list_documents",
+        "group": "知识库工具",
+        "icon": "📄",
+        "label": "kb_list_documents",
+        "os": "全平台",
+        "desc": "列出指定知识库下的文档（id / file_id / 文件名 / 解析状态），kb_download 前先看这里。",
+    },
+    {
+        "id": "kb_download",
+        "group": "知识库工具",
+        "icon": "⬇️",
+        "label": "kb_download",
+        "os": "全平台",
+        "desc": "把 KB 文档原文下载到工作空间 .AiTester/kb_cache/ 下，再用 read / ocr / read_html 读取。",
+    },
 ]
 
 
@@ -101,8 +134,11 @@ def default_tool_enabled(tool_id: str) -> bool:
     """工具的出厂开关：本机不可用的一律 False。
 
     bash 在 Windows 上即使探测到 Git Bash 也默认关（跨平台脚本口径不统一），留待用户显式开启。
+    KB 工具需要先在「设置 → 知识库」配置 API Key 才能用，出厂默认关。
     """
     if unavailable_reason(tool_id) is not None:
+        return False
+    if tool_id.startswith("kb_"):
         return False
     return not (tool_id == "bash" and sys.platform == "win32")
 

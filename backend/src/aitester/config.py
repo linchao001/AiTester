@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     weknora_publish_token: SecretStr = SecretStr("")
     weknora_host_origin: str = "http://localhost:5173"
 
+    # WeKnora 机器身份：空间级 scoped API Key，供智能体后端调检索/文档接口
+    weknora_api_key: SecretStr = SecretStr("")
+
 
 @lru_cache
 def get_settings() -> Settings:

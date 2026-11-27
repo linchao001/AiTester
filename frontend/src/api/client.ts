@@ -277,6 +277,9 @@ export interface KnowledgeConfigResponse {
   host_origin: string;
   has_token: boolean;
   token_masked: string;
+  has_api_key: boolean;
+  api_key_masked: string;
+  default_kb_ids: string[];
 }
 
 export interface KnowledgeConfigUpdate {
@@ -284,6 +287,8 @@ export interface KnowledgeConfigUpdate {
   channel_id?: string;
   host_origin?: string;
   publish_token?: string;
+  api_key?: string;
+  default_kb_ids?: string[];
 }
 
 export function getKnowledgeConfig(): Promise<KnowledgeConfigResponse> {

@@ -37,12 +37,27 @@ def _default_config(settings: Settings) -> dict[str, Any]:
         "channel_id": settings.weknora_channel_id.strip(),
         "host_origin": settings.weknora_host_origin.strip().rstrip("/"),
         "publish_token": settings.weknora_publish_token.get_secret_value().strip(),
+        "api_key": settings.weknora_api_key.get_secret_value().strip(),
+        "default_kb_ids": [],
     }
 
 
 def _str(raw: dict[str, Any], key: str, default: str) -> str:
     value = raw.get(key, default)
     return str(value).strip() if value is not None else default
+
+
+def _str_list(raw: dict[str, Any], key: str) -> list[str]:
+    """KB id 列表：宽容接受任何可迭代的字符串项，逐项 strip 并去空去重。"""
+    value = raw.get(key)
+    if not isinstance(value, list):
+        return []
+    seen: list[str] = []
+    for item in value:
+        text = str(item).strip()
+        if text and text not in seen:
+            seen.append(text)
+    return seen
 
 
 def _normalized(config: dict[str, Any], seed: dict[str, Any]) -> tuple[dict[str, Any], bool]:
@@ -53,6 +68,8 @@ def _normalized(config: dict[str, Any], seed: dict[str, Any]) -> tuple[dict[str,
         "channel_id": _str(config, "channel_id", seed["channel_id"]),
         "host_origin": _str(config, "host_origin", seed["host_origin"]).rstrip("/"),
         "publish_token": _str(config, "publish_token", seed["publish_token"]),
+        "api_key": _str(config, "api_key", seed["api_key"]),
+        "default_kb_ids": _str_list(config, "default_kb_ids"),
     }
     return normalized, normalized != config
 
@@ -129,15 +146,27 @@ class KnowledgeConfigService:
     def publish_token(self) -> str:
         return str(self._config["publish_token"])
 
+    @property
+    def api_key(self) -> str:
+        return str(self._config["api_key"])
+
+    @property
+    def default_kb_ids(self) -> list[str]:
+        return list(self._config["default_kb_ids"])
+
     def get_view(self) -> dict[str, Any]:
-        """前端视图：发布密钥只回掩码，绝不回传明文。"""
+        """前端视图：发布密钥与 API Key 只回掩码，绝不回传明文。"""
         token = self.publish_token
+        api_key = self.api_key
         return {
             "base_url": self.base_url,
             "channel_id": self.channel_id,
             "host_origin": self.host_origin,
             "has_token": bool(token),
             "token_masked": mask_key(token),
+            "has_api_key": bool(api_key),
+            "api_key_masked": mask_key(api_key),
+            "default_kb_ids": self.default_kb_ids,
         }
 
     # ── 写 ──────────────────────────────────────────────────────────
@@ -149,6 +178,8 @@ class KnowledgeConfigService:
         channel_id: str | None = None,
         host_origin: str | None = None,
         publish_token: str | None = None,
+        api_key: str | None = None,
+        default_kb_ids: list[str] | None = None,
     ) -> None:
         config = dict(self._config)
         if base_url is not None:
@@ -160,5 +191,11 @@ class KnowledgeConfigService:
         # 空串 = 不改（前端不回传明文密钥）
         if publish_token is not None and publish_token.strip():
             config["publish_token"] = publish_token.strip()
+        if api_key is not None and api_key.strip():
+            config["api_key"] = api_key.strip()
+        if default_kb_ids is not None:
+            config["default_kb_ids"] = _str_list(
+                {"default_kb_ids": default_kb_ids}, "default_kb_ids"
+            )
         self._config = config
         self._repo.save(config)

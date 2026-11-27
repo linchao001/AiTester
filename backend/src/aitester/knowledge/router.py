@@ -60,6 +60,8 @@ def put_config(
             channel_id=req.channel_id,
             host_origin=req.host_origin,
             publish_token=req.publish_token,
+            api_key=req.api_key,
+            default_kb_ids=req.default_kb_ids,
         )
     except KnowledgeConfigError as exc:
         raise _error(400, exc.detail) from exc

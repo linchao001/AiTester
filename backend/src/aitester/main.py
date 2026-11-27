@@ -177,7 +177,10 @@ def create_app(
     application.state.knowledge_config = knowledge_config
     application.state.knowledge = WeKnoraClient(knowledge_config)
     application.state.agent_runtime = AgentRuntime(
-        capability_config, model_config, application.state.file_observations
+        capability_config,
+        model_config,
+        application.state.file_observations,
+        kb_client=application.state.knowledge,
     )
     sessions = SessionLocator(project_config)
     application.state.sessions = sessions
