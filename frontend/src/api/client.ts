@@ -73,6 +73,43 @@ export interface CapabilityResponse {
   agents: AgentInfo[];
 }
 
+export interface MemoryRuntimeInfo {
+  /** disabled / idle / starting / ready / failed */
+  state: string;
+  error: string;
+  mode: string;
+  enabled: boolean;
+  root: string;
+}
+
+export interface MemoryLlmView {
+  uid: string;
+  base_url: string;
+  model: string;
+  max_tokens: number;
+  has_key: boolean;
+  key_masked: string;
+}
+
+export interface MemoryEmbeddingView {
+  base_url: string;
+  model: string;
+  dimensions: number;
+  has_key: boolean;
+  key_masked: string;
+}
+
+export interface MemoryConfigResponse {
+  enabled: boolean;
+  mode: string;
+  mode_notes: Record<string, string>;
+  llm: MemoryLlmView;
+  embedding: MemoryEmbeddingView;
+  recall: { limit: number; min_score: number };
+  write: { enabled: boolean };
+  runtime: MemoryRuntimeInfo;
+}
+
 /** 带 HTTP 状态码与解析后响应体的 API 错误（Error 子类，旧 catch 路径兼容）。 */
 export class ApiError extends Error {
   status: number;
@@ -157,6 +194,82 @@ export function getCapabilities(): Promise<CapabilityResponse> {
   return apiFetch<CapabilityResponse>("/api/capabilities");
 }
 
+export function getMemory(): Promise<MemoryConfigResponse> {
+  return apiFetch<MemoryConfigResponse>("/api/memory");
+}
+
+export function putMemoryEnabled(enabled: boolean): Promise<MemoryConfigResponse> {
+  return apiFetch<MemoryConfigResponse>("/api/memory/enabled", {
+    method: "PUT",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export function putMemoryMode(mode: string): Promise<MemoryConfigResponse> {
+  return apiFetch<MemoryConfigResponse>("/api/memory/mode", {
+    method: "PUT",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ mode }),
+  });
+}
+
+export interface MemoryLlmUpdate {
+  uid?: string;
+  base_url?: string;
+  api_key?: string;
+  model?: string;
+  max_tokens?: number;
+}
+
+export function putMemoryLlm(update: MemoryLlmUpdate): Promise<MemoryConfigResponse> {
+  return apiFetch<MemoryConfigResponse>("/api/memory/llm", {
+    method: "PUT",
+    headers: JSON_HEADERS,
+    body: JSON.stringify(update),
+  });
+}
+
+export interface MemoryEmbeddingUpdate {
+  base_url?: string;
+  api_key?: string;
+  model?: string;
+  dimensions?: number;
+}
+
+export function putMemoryEmbedding(
+  update: MemoryEmbeddingUpdate,
+): Promise<MemoryConfigResponse> {
+  return apiFetch<MemoryConfigResponse>("/api/memory/embedding", {
+    method: "PUT",
+    headers: JSON_HEADERS,
+    body: JSON.stringify(update),
+  });
+}
+
+export function putMemoryRecall(
+  limit: number,
+  minScore: number,
+): Promise<MemoryConfigResponse> {
+  return apiFetch<MemoryConfigResponse>("/api/memory/recall", {
+    method: "PUT",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ limit, min_score: minScore }),
+  });
+}
+
+export function putMemoryWrite(enabled: boolean): Promise<MemoryConfigResponse> {
+  return apiFetch<MemoryConfigResponse>("/api/memory/write", {
+    method: "PUT",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export function postMemoryReload(): Promise<MemoryConfigResponse> {
+  return apiFetch<MemoryConfigResponse>("/api/memory/reload", { method: "POST" });
+}
+
 export function putAgentDefaultModel(
   agentId: string,
   uid: string,
@@ -190,140 +303,12 @@ export function putToolEnabled(
   });
 }
 
-/** /api/kb/* 统一响应壳（后端 KbResponse：answer 多为文本，metadata 形状随 job 而定）。 */
-export interface KbResponse {
-  success: boolean;
-  answer: unknown;
-  metadata: Record<string, unknown>;
-}
-
-export function getKbStatus(): Promise<KbResponse> {
-  return apiFetch<KbResponse>("/api/kb/status");
-}
-
-export function getKbBases(): Promise<KbResponse> {
-  return apiFetch<KbResponse>("/api/kb/bases");
-}
-
-export function kbSearch(query: string, limit: number, bucket: string): Promise<KbResponse> {
-  return apiFetch<KbResponse>("/api/kb/search", {
-    method: "POST",
-    headers: JSON_HEADERS,
-    body: JSON.stringify({ query, limit, bucket }),
-  });
-}
-
-export function kbSave(title: string, content: string, bucket: string, projectId: string): Promise<KbResponse> {
-  return apiFetch<KbResponse>("/api/kb/save", {
-    method: "POST",
-    headers: JSON_HEADERS,
-    body: JSON.stringify({ title, content, bucket, project_id: projectId }),
-  });
-}
-
-/** 草案确认后真正落盘：硬删/正文替换/删元数据字段（后端护栏复验，path 可带 knowledge/ 或 .AiTester/knowledge/）。 */
-export function kbDeleteFile(path: string, projectId: string): Promise<KbResponse> {
-  return apiFetch<KbResponse>("/api/kb/delete", {
-    method: "POST", headers: JSON_HEADERS,
-    body: JSON.stringify({ path, project_id: projectId }),
-  });
-}
-export function kbEditFile(
-  path: string, old: string, newVal: string, projectId: string,
-): Promise<KbResponse> {
-  return apiFetch<KbResponse>("/api/kb/edit", {
-    method: "POST", headers: JSON_HEADERS,
-    body: JSON.stringify({ path, old, new: newVal, project_id: projectId }),
-  });
-}
-export function kbFrontmatterDelete(
-  path: string, keys: string[], projectId: string,
-): Promise<KbResponse> {
-  return apiFetch<KbResponse>("/api/kb/frontmatter_delete", {
-    method: "POST", headers: JSON_HEADERS,
-    body: JSON.stringify({ path, keys, project_id: projectId }),
-  });
-}
-
-/** 索引同步 / 全量重建：只动派生检索索引，不动知识库正文。 */
-export interface KbIndexCounts {
-  added: number;
-  modified: number;
-  deleted: number;
-}
-export interface KbIndexResult {
-  project_id: string;
-  counts: KbIndexCounts;
-  elapsed_ms: number;
-  success: boolean;
-  cleared?: boolean;
-  error?: string | null;
-}
-export interface KbIndexResponse {
-  success: boolean;
-  results: KbIndexResult[];
-  total_elapsed_ms: number;
-}
-
-export function kbIndexSync(projectId: string): Promise<KbIndexResponse> {
-  const q = new URLSearchParams({ project_id: projectId });
-  return apiFetch<KbIndexResponse>(`/api/kb/index/sync?${q}`, { method: "POST" });
-}
-
-export function kbIndexRebuild(projectId: string): Promise<KbIndexResponse> {
-  const q = new URLSearchParams({ project_id: projectId });
-  return apiFetch<KbIndexResponse>(`/api/kb/index/rebuild?${q}`, { method: "POST" });
-}
-
-export interface KbBrowseItem { name: string; rel: string; dir: boolean; size: number; mtime: number }
-export interface KbTreeResponse { root: string; rel: string; items: KbBrowseItem[] }
-export interface KbFileResponse { rel: string; name: string; ext: string; content: string; size: number; mtime: number; editable: boolean }
-export interface KbSearchHit { name: string; rel: string; dir: boolean; size: number; mtime: number }
-export interface KbSearchResponse { root: string; total: number; truncated: boolean; hits: KbSearchHit[] }
-export interface KbScanDoc { rel: string; name: string; size: number; mtime: number; fm: Record<string, string> | null }
-export interface KbScanResponse { root: string; scanned: number; truncated: boolean; docs: KbScanDoc[] }
-export interface KbWriteResponse { rel: string; size: number; mtime: number }
-
-/** 知识库浏览：根随项目走（{project.dir}/.AiTester/knowledge），必须带 project_id。 */
-const browseApi = (sub: string, params: Record<string, string | number>) =>
-  `/api/kb/browse/${sub}?${new URLSearchParams(
-    Object.entries(params).map(([k, v]) => [k, String(v)])).toString()}`;
-
-export function kbTree(projectId: string, path: string): Promise<KbTreeResponse> {
-  return apiFetch<KbTreeResponse>(browseApi("tree", { project_id: projectId, path }));
-}
-export function kbReadFile(projectId: string, path: string): Promise<KbFileResponse> {
-  return apiFetch<KbFileResponse>(browseApi("file", { project_id: projectId, path }));
-}
-export function kbSearchFiles(projectId: string, q: string, limit = 120): Promise<KbSearchResponse> {
-  return apiFetch<KbSearchResponse>(browseApi("search", { project_id: projectId, q, limit }));
-}
-export function kbScanFiles(
-  projectId: string, path: string, limit = 800, md = true,
-): Promise<KbScanResponse> {
-  return apiFetch<KbScanResponse>(browseApi("scan", {
-    project_id: projectId, path, limit, md: md ? "1" : "0",
-  }));
-}
-export function kbPutFile(
-  projectId: string, path: string, content: string, mtime: number,
-): Promise<KbWriteResponse> {
-  return apiFetch<KbWriteResponse>(browseApi("file", { project_id: projectId, path, mtime }), {
-    method: "PUT", headers: JSON_HEADERS, body: JSON.stringify({ content }) });
-}
-export function kbPostFile(
-  projectId: string, path: string, content: string,
-): Promise<KbWriteResponse> {
-  return apiFetch<KbWriteResponse>(browseApi("file", { project_id: projectId, path }), {
-    method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ content }) });
-}
-
 export interface WsItem { name: string; rel: string; dir: boolean; size: number; mtime: number }
 export interface WsTreeResponse { rel: string; items: WsItem[] }
 export interface WsFileResponse { rel: string; name: string; ext: string; content: string; size: number; mtime: number; editable: boolean }
 export interface WsWriteResponse { rel: string; size: number; mtime: number }
 
-/** 项目工作区接口：形状与 KB browse 同款不同源——不复用 Kb* 类型，将来各自漂移不互累。 */
+/** 项目工作区接口：项目目录浏览与读写。 */
 const wsApi = (pid: string, sub: string, params: Record<string, string | number>) =>
   `/api/projects/${pid}/browse/${sub}?${new URLSearchParams(
     Object.entries(params).map(([k, v]) => [k, String(v)])).toString()}`;
@@ -337,26 +322,6 @@ export function wsReadFile(pid: string, path: string): Promise<WsFileResponse> {
 export function wsPutFile(pid: string, path: string, content: string, mtime: number): Promise<WsWriteResponse> {
   return apiFetch<WsWriteResponse>(wsApi(pid, "file", { path, mtime }), {
     method: "PUT", headers: JSON_HEADERS, body: JSON.stringify({ content }) });
-}
-
-/** 助手草案（写入/维护统一卡片）：kind 判别确认后走哪个端点。
- *  save → /api/kb/save；delete → /api/kb/delete；edit → /api/kb/edit；frontmatter → /api/kb/frontmatter_delete。 */
-export interface KbDraft {
-  kind: "save" | "delete" | "edit" | "frontmatter";
-  title: string;
-  content: string;
-  bucket: string;
-  summary: string;
-  op: "create" | "modify";
-  /** save：展示用预期相对路径；delete/edit/frontmatter：目标文件相对路径（knowledge/... 或 .AiTester/knowledge/...）。 */
-  path: string;
-  abs_display: string;
-  base: string | null;
-  mtime: number;
-  /** frontmatter：待删字段；edit：old/new 预览。其余为空。 */
-  keys: string[];
-  old: string;
-  new: string;
 }
 
 export interface ChatStep {
@@ -386,7 +351,6 @@ export type StreamEvent =
   | Frame<"delta", { round: number; text: string; stage?: string }>
   | Frame<"call", { tool: string; round: number; detail: string; stage?: string }>
   | Frame<"step", { tool: string; ok: boolean; round: number; detail: string; stage?: string }>
-  | Frame<"draft", { draft: KbDraft; stage?: string }>
   // wait 两种形状共用一条通道与一条续跑路径，前端按 kind 分派卡片：
   // 六键授权卡不带 kind（既有消费侧零改动），问答卡带 kind="ask" 与整组问题。
   | Frame<"wait", { kind?: undefined; call_id: string; tool: string; action: string;
@@ -402,11 +366,11 @@ export interface StreamBody {
   message: string;
   agent_id: string;
   project_id: string;
-  /** 缺省即 `free`：/kb 助手与旧客户端不发这个字段，后端也不报错（默认档零行为是红线）。 */
+  /** 缺省即 `free`：旧客户端不发这个字段，后端也不报错（默认档零行为是红线）。 */
   perm_mode?: PermMode;
 }
 
-const STREAM_EVENTS = new Set(["start", "delta", "call", "step", "draft", "wait", "done", "error"]);
+const STREAM_EVENTS = new Set(["start", "delta", "call", "step", "wait", "done", "error"]);
 
 /** POST + 流解析：EventSource 不能带 JSON body，WebSocket 又是多余的语义，故 fetch + getReader 手解。
  *  守门未过时后端回普通 JSON（400/404/502），照 apiFetch 口径抛 ApiError；守门过后才有事件。
@@ -441,7 +405,7 @@ async function postSse(url: string, body: object, onEvent: (ev: StreamEvent) => 
     try {
       payload = JSON.parse(data) as object;
     } catch {
-      return;                               // 坏帧丢一条，不砸整条流（与后端草案逐条容错同口径）
+      return;                               // 坏帧丢一条，不砸整条流
     }
     onEvent({ ...payload, type: name } as StreamEvent);
   };
@@ -608,7 +572,6 @@ export interface Project {
   desc: string;
   dir: string;
   agents: string[];
-  kb: string;
   session_count: number;
   dir_exists: boolean;
 }
@@ -651,4 +614,110 @@ export interface PickDirResponse { path: string }
 export function postPickDir(path: string): Promise<PickDirResponse> {
   return apiFetch<PickDirResponse>("/api/fs/pick-dir", {
     method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ path }) });
+}
+
+/* 环境部署 · 设备管理：台账落 ~/.AiTester/devices.json；connected/latency_ms/probe_reason
+   是后端用设备类型的默认 SSH 账号登录一次的探测结果。 */
+
+export type ConnectionStatus = "connected" | "disconnected";
+
+export const DEVICE_KINDS = ["M50", "1684"] as const;
+export type DeviceKind = (typeof DEVICE_KINDS)[number];
+
+export interface Device {
+  id: string;
+  name: string;
+  kind: DeviceKind;
+  addr: string;
+  connected: boolean;
+  latency_ms: number | null;
+  probe_reason: string;
+  updated: string;
+}
+
+export interface DevicesResponse {
+  devices: Device[];
+}
+
+export interface DeviceFormValues {
+  name: string;
+  kind: DeviceKind;
+  addr: string;
+}
+
+export function getDevices(): Promise<DevicesResponse> {
+  return apiFetch<DevicesResponse>("/api/devices");
+}
+
+export function postDevice(values: DeviceFormValues): Promise<Device> {
+  return apiFetch<Device>("/api/devices", {
+    method: "POST", headers: JSON_HEADERS, body: JSON.stringify(values) });
+}
+
+export function putDevice(id: string, values: DeviceFormValues): Promise<Device> {
+  return apiFetch<Device>(`/api/devices/${id}`, {
+    method: "PUT", headers: JSON_HEADERS, body: JSON.stringify(values) });
+}
+
+/** 204 由 apiFetch 短路成 null（与 deleteProject 同款），失败时抛 ApiError。 */
+export function deleteDevice(id: string): Promise<null> {
+  return apiFetch<null>(`/api/devices/${id}`, { method: "DELETE" });
+}
+
+/* 环境部署：一次可为多台设备建任务；日志按 offset 增量读取，前端轮询拼接。 */
+export type DeployStatus = "running" | "succeeded" | "failed";
+
+export interface DeployTaskInfo {
+  task_id: string;
+  device_id: string;
+  device_name: string;
+  host: string;
+  status: DeployStatus;
+  log: string;
+  next_offset: number;
+  error: string;
+  started_at: number;
+  finished_at: number | null;
+}
+
+export function postDeployTasks(
+  deviceIds: string[],
+  packageUrl: string,
+): Promise<{ tasks: DeployTaskInfo[] }> {
+  return apiFetch<{ tasks: DeployTaskInfo[] }>("/api/deploy/tasks", {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ device_ids: deviceIds, package_url: packageUrl }),
+  });
+}
+
+export interface DeployRecordInfo {
+  task_id: string;
+  device_id: string;
+  device_name: string;
+  host: string;
+  package_url: string;
+  status: DeployStatus;
+  error: string;
+  started_at: number;
+  finished_at: number | null;
+}
+
+export function getDeployRecords(deviceId = ""): Promise<{ records: DeployRecordInfo[] }> {
+  const q = new URLSearchParams(deviceId ? { device_id: deviceId } : {});
+  const suffix = q.toString() ? `?${q}` : "";
+  return apiFetch<{ records: DeployRecordInfo[] }>(`/api/deploy/records${suffix}`);
+}
+
+export interface DeployRecordLog {
+  task_id: string;
+  status: DeployStatus;
+  log: string;
+  next_offset: number;
+  error: string;
+}
+
+export function getDeployRecordLog(taskId: string, offset: number): Promise<DeployRecordLog> {
+  const q = new URLSearchParams({ offset: String(offset) });
+  return apiFetch<DeployRecordLog>(`/api/deploy/records/${taskId}/log?${q}`);
 }

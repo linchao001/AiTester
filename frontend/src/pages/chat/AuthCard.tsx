@@ -11,11 +11,11 @@ interface Props {
   onDecide: (decision: AuthDecision, remember: boolean) => void;
 }
 
-/** 授权卡（spec「事件与前端折叠」）：复用草案卡那族形态内嵌在气泡里，不做遮罩弹窗。
+/** 授权卡（spec「事件与前端折叠」）：复用等待卡那族形态内嵌在气泡里，不做遮罩弹窗。
  *  命令与路径一律全文展示，不套 DETAIL_MAX——批准前看不全就等于骗用户点确认。 */
 export default function AuthCard(p: Props) {
   const [remember, setRemember] = useState(false);
-  // 态标只在头部一处（草案卡同款收口）：pending「⏳ 等待授权」/ queued「排队中」/ 已答 ✓✕
+  // 态标只在头部一处（等待卡同款收口）：pending「⏳ 等待授权」/ queued「排队中」/ 已答 ✓✕
   const stateLabel = p.decided === "approve" ? "✓ 已批准"
     : p.decided === "reject" ? "✕ 已拒绝"
       : p.queued ? "排队中"
@@ -23,9 +23,9 @@ export default function AuthCard(p: Props) {
   const locked = p.decided !== null || p.queued || p.busy;
 
   return (
-    // 批准后的痕迹沿用草案卡 done 的绿（同一个「事情成了」的视觉口径）；
+    // 批准后的痕迹沿用等待卡 done 的绿（同一个「事情成了」的视觉口径）；
     // 拒绝保持中性底色——绿色的「已拒绝」是反话，不新造色值
-    <div className={`kb-draft${p.decided === "approve" ? " done" : ""}`}>
+    <div className={`wait-card${p.decided === "approve" ? " done" : ""}`}>
       <div className="d-head">
         <span className="d-op">{p.ask.command ? "执行命令" : "写文件"}</span>
         {/* 命令类的 action 与类标是同一串「执行命令」（auth_rules 口径），并显会把头部念成复读 */}

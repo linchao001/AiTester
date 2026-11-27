@@ -1,19 +1,20 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# 应用级配置与运行期数据的唯一家目录：跨项目共享，不进代码仓库。
+# 唯一定义点在这里；main.py 与 memory/ 都经 app_data_dir() 现取（测试可改本模块常量）。
+APP_DATA_DIR = Path.home() / ".AiTester"
 
-@lru_cache(maxsize=1)
-def _kb_embedding_constants() -> tuple[str, str]:
-    # 延迟 import：避免 aitester.config ↔ aitester.kb 顶层成环。
-    from aitester.kb.config import (
-        DEFAULT_EMBEDDING_BASE_URL,
-        DEFAULT_EMBEDDING_MODEL,
-    )
 
-    return DEFAULT_EMBEDDING_BASE_URL, DEFAULT_EMBEDDING_MODEL
+def app_data_dir() -> Path:
+    """``~/.AiTester``：现取模块常量，测试改 ``APP_DATA_DIR`` 即可整体改道。"""
+    return APP_DATA_DIR
+
+
+DEFAULT_EMBEDDING_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+DEFAULT_EMBEDDING_MODEL = "text-embedding-v4"
 
 
 class Settings(BaseSettings):
@@ -26,21 +27,18 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
 
+    # 设备连接探测：SSH 建连/认证超时（秒）
+    device_probe_timeout: float = 5.0
+
     # 仅首次启动生成 ~/.AiTester/model_config.json 时作为种子读取
     deepseek_api_key: str = ""
     dashscope_api_key: str = ""
 
-    # 知识库（ReMe）
-    kb_enabled: bool = True
-    kb_id: str = "zhb_kb"
-    kb_bases_dir: str = ""
-    kb_create_missing: bool = True
-    kb_embedding_api_key: str = ""
-    kb_embedding_base_url: str = Field(
-        default_factory=lambda: _kb_embedding_constants()[0]
-    )
-    kb_embedding_model: str = Field(default_factory=lambda: _kb_embedding_constants()[1])
-    kb_embedding_dimensions: int = 1024
+    # 记忆层 Embedding（DashScope 兼容接口）
+    embedding_api_key: str = ""
+    embedding_base_url: str = DEFAULT_EMBEDDING_BASE_URL
+    embedding_model: str = DEFAULT_EMBEDDING_MODEL
+    embedding_dimensions: int = 1024
 
 
 @lru_cache

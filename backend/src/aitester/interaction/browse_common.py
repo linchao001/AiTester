@@ -1,24 +1,40 @@
-"""KB 浏览与项目工作区共用的文件层原语：路径锁、文本白名单、列一层、条目统计、写体。
-
-`resolve_within` 的三段判据（NUL/越界/隐藏段）取自 kb_browse.py 原 `_resolve` 平移，
-403 文案参数化（KB 说「知识库范围」、工作区说「项目目录范围」，行为完全一致）；
-隐藏段判据继续消费 services/kb/paths.py——读侧与写侧工具共用同一谓词。
-"""
+"""项目工作区文件层原语：路径锁、文本白名单、隐藏段判据、列一层、条目统计、写体。"""
 
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-from aitester.kb.paths import hidden_segment, is_hidden, mtime_ms
+HIDDEN_DIRS = {".git", ".idea", ".vscode", ".locks", "__pycache__", "node_modules", ".obsidian"}
+HIDDEN_FILES = {".ds_store", "thumbs.db"}
+_NOISE_RE = re.compile(r"\.(pyc|pyo|pack|idx|rev|sample)$")
 
 TEXT_EXT = {".md", ".markdown", ".txt", ".json", ".jsonl", ".py", ".js", ".ts", ".yaml", ".yml",
             ".sql", ".sh", ".bat", ".ini", ".cfg", ".csv", ".html", ".css", ".xml", ".toml",
             ".gitignore", ".log"}
 MAX_TEXT = 2 * 1024 * 1024
+
+
+def is_hidden(name: str) -> bool:
+    """单段名隐藏判据：大小写不敏感（Windows 真实大小写不敏感），点前缀与噪音后缀一律隐藏。"""
+    lower = name.lower()
+    return (lower in HIDDEN_DIRS or lower in HIDDEN_FILES or name.startswith(".")
+            or bool(_NOISE_RE.search(lower)))
+
+
+def hidden_segment(rel_parts: tuple[str, ...]) -> str | None:
+    """返回相对路径首个隐藏段（无则 None）；browse 403 与写侧工具共用。"""
+    return next((seg for seg in rel_parts if is_hidden(seg)), None)
+
+
+def mtime_ms(st: os.stat_result) -> int:
+    """st_mtime_ns → 整毫秒；读写两侧与乐观锁基线的唯一换算口。"""
+    return int(st.st_mtime_ns // 1_000_000)
 
 
 def resolve_within(root: Path, rel: str, *, outside_detail: str) -> Path:

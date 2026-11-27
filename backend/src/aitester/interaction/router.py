@@ -7,11 +7,8 @@ from typing import Any, AsyncIterator, Iterator
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
-from langchain_core.tools import ToolException
-from pydantic import ValidationError
 
 from aitester.adapters.llm import ProviderConfigError, ProviderError
-from aitester.adapters.tools.kb_tools import filter_frontmatter_keys, guard_knowledge_file_path
 from aitester.interaction.schemas import (
     AgentDefaultUpdate,
     AgentToolsUpdate,
@@ -22,16 +19,6 @@ from aitester.interaction.schemas import (
     EchoRequest,
     EchoResponse,
     EnabledUpdate,
-    KbDraft,
-    KbInboxMergeRequest,
-    KbInboxStemRequest,
-    KbIndexResponse,
-    KbResponse,
-    KbSaveRequest,
-    KbSearchRequest,
-    KbDeleteRequest,
-    KbEditRequest,
-    KbFrontmatterDeleteRequest,
     KeyUpdate,
     ModelsResponse,
     PendingCallInfo,
@@ -54,7 +41,6 @@ from aitester.services.capability_config import (
     CapabilityConfigService,
 )
 from aitester.services.chat import PreparedRun
-from aitester.kb.manager import IndexBusyError, KbUnavailableError
 from aitester.services.model_config import ConfigNotFoundError, ModelConfigService
 from aitester.services.pending import CallDecidedError, PendingGoneError, ResumeNotReadyError
 from aitester.services.project_config import ProjectConfigError
@@ -111,16 +97,6 @@ def _frame(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-def _draft_frame(artifact: Any) -> str | None:
-    """草案逐条容错（终审项 5 原口径）：畸形草案丢一条，不砸整条流。"""
-    try:
-        draft = KbDraft.model_validate(artifact)
-    except ValidationError:
-        logger.warning("丢弃畸形草案：%r", artifact)
-        return None
-    return _frame("draft", {"draft": draft.model_dump()})
-
-
 def _step_payload(step: dict[str, Any]) -> dict[str, Any]:
     # steps 严格构造、不做逐条容错：事件恒为本轮 stream_graph 新产物，畸形即装配 bug，须响亮失败
     payload = StepInfo(tool=step["tool"], ok=step["ok"], round=step["round"],
@@ -155,11 +131,7 @@ def _stream_response(runs: RunRegistry, run_id: str, session_id: str,
             try:
                 for event in turn:
                     kind = event["type"]
-                    if kind == "draft":
-                        frame = _draft_frame(event["draft"])
-                        if frame is not None:
-                            yield frame
-                    elif kind == "step":
+                    if kind == "step":
                         yield _frame(kind, _step_payload(event))
                     elif kind == "wait":
                         # 折叠已严格取键（Task 4）：这里只把续跑与停止要用的 run_id 附上
@@ -423,173 +395,3 @@ def capabilities_tool_enabled(
     except CapabilityConfigError as exc:
         raise HTTPException(status_code=400, detail=exc.detail) from exc
     return _cap_view(request)
-
-
-def _kb(request: Request):
-    return request.app.state.kb_manager
-
-
-def _kb_payload(resp) -> dict:
-    return {"success": resp.success, "answer": resp.answer, "metadata": resp.metadata or {}}
-
-
-@router.get("/kb/status", response_model=KbResponse)
-async def kb_status(request: Request):
-    try:
-        return _kb_payload(await _kb(request).run_job("status"))
-    except KbUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-
-
-@router.get("/kb/bases", response_model=KbResponse)
-async def kb_bases(request: Request):
-    try:
-        return _kb_payload(await _kb(request).run_job("list_knowledge_bases"))
-    except KbUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-
-
-@router.post("/kb/search", response_model=KbResponse)
-async def kb_search(request: Request, body: KbSearchRequest):
-    try:
-        return _kb_payload(await _kb(request).run_job(
-            "knowledge_search", query=body.query, limit=body.limit, bucket=body.bucket,
-        ))
-    except KbUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-
-
-@router.post("/kb/save", response_model=KbResponse)
-async def kb_save(request: Request, body: KbSaveRequest):
-    pid = (body.project_id or "").strip()
-    if not pid:
-        raise HTTPException(status_code=400, detail="请先选择项目")
-    try:
-        resp = await _kb(request).run_job(
-            "save_to_knowledge", project_id=pid,
-            title=body.title, content=body.content, bucket=body.bucket,
-        )
-    except KbUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    # 控制端裁定：save 后不再同步补跑 reindex——写方实例由后台
-    # index_update_loop 收敛，跨实例最终一致已有专项测试覆盖
-    return _kb_payload(resp)
-
-
-def _kb_pid(body_project_id: str) -> str:
-    pid = (body_project_id or "").strip()
-    if not pid:
-        raise HTTPException(status_code=400, detail="请先选择项目")
-    return pid
-
-
-@router.post("/kb/delete", response_model=KbResponse)
-async def kb_delete(request: Request, body: KbDeleteRequest):
-    """确认后硬删 KB 单文件（端点侧护栏复验，不信前端草案）；metadata 透传入链清单供跟进。"""
-    pid = _kb_pid(body.project_id)
-    try:
-        rel = guard_knowledge_file_path(body.path)
-        resp = await _kb(request).run_job("delete", project_id=pid, path=rel)
-    except ToolException as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except KbUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return _kb_payload(resp)
-
-
-@router.post("/kb/edit", response_model=KbResponse)
-async def kb_edit(request: Request, body: KbEditRequest):
-    """确认后替换 KB 正文（只动 body、护 frontmatter）；护栏复验 path，old 非空。"""
-    pid = _kb_pid(body.project_id)
-    try:
-        rel = guard_knowledge_file_path(body.path)
-        if not body.old:
-            raise ToolException("Invalid old: provide the non-empty text to replace.")
-        resp = await _kb(request).run_job(
-            "edit", project_id=pid, path=rel, old=body.old, new=body.new,
-        )
-    except ToolException as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except KbUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return _kb_payload(resp)
-
-
-@router.post("/kb/frontmatter_delete", response_model=KbResponse)
-async def kb_frontmatter_delete(request: Request, body: KbFrontmatterDeleteRequest):
-    """确认后删 KB frontmatter 字段（不动正文）；keys 端点侧 filter 复验（去受保护 key）。"""
-    pid = _kb_pid(body.project_id)
-    try:
-        rel = guard_knowledge_file_path(body.path)
-        keys = filter_frontmatter_keys(body.keys)
-        resp = await _kb(request).run_job(
-            "frontmatter_delete", project_id=pid, path=rel, keys=keys,
-        )
-    except ToolException as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except KbUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return _kb_payload(resp)
-
-
-@router.get("/kb/inbox", response_model=KbResponse)
-async def kb_inbox(request: Request):
-    try:
-        return _kb_payload(await _kb(request).run_job("list_knowledge_inbox"))
-    except KbUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-
-
-@router.post("/kb/inbox/promote", response_model=KbResponse)
-async def kb_inbox_promote(request: Request, body: KbInboxStemRequest):
-    try:
-        return _kb_payload(await _kb(request).run_job("promote_knowledge_inbox", stem=body.stem))
-    except KbUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-
-
-@router.post("/kb/inbox/merge", response_model=KbResponse)
-async def kb_inbox_merge(request: Request, body: KbInboxMergeRequest):
-    try:
-        return _kb_payload(await _kb(request).run_job(
-            "merge_knowledge_inbox", stem=body.stem, target_path=body.target_path, mode=body.mode,
-        ))
-    except KbUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-
-
-@router.post("/kb/inbox/reject", response_model=KbResponse)
-async def kb_inbox_reject(request: Request, body: KbInboxStemRequest):
-    try:
-        return _kb_payload(await _kb(request).run_job("reject_knowledge_inbox", stem=body.stem))
-    except KbUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-
-
-async def _kb_index(request: Request, job_name: str, project_id: str) -> KbIndexResponse:
-    pid = (project_id or "").strip()
-    if not pid:
-        raise HTTPException(status_code=400, detail="请先选择项目")
-    try:
-        row = await _kb(request).run_index(job_name, project_id=pid)
-    except IndexBusyError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except KbUnavailableError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return KbIndexResponse(
-        success=bool(row.get("success")),
-        results=[row],
-        total_elapsed_ms=int(row.get("elapsed_ms") or 0),
-    )
-
-
-@router.post("/kb/index/sync", response_model=KbIndexResponse)
-async def kb_index_sync(request: Request, project_id: str = Query("")):
-    """增量重扫当前项目 Reme 索引（不清盘）；正文 md 不动。"""
-    return await _kb_index(request, "index_sync", project_id)
-
-
-@router.post("/kb/index/rebuild", response_model=KbIndexResponse)
-async def kb_index_rebuild(request: Request, project_id: str = Query("")):
-    """全量重建当前项目 Reme 派生索引（clear + 重扫）；正文 md 不动。"""
-    return await _kb_index(request, "reindex", project_id)

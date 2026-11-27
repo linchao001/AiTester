@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from langchain_core.messages import AIMessage
 
-from test_chat_stream import _runtime, project  # noqa: F401  复用服务层夹具，本片不重写一遍装配
+from test_chat_stream import _runtime  # noqa: F401  复用服务层装配，本片不重写一遍
 from streaming_fakes import ChunkedStreamMixin
 
 from aitester.kernel import RunControl, get_checkpointer
@@ -24,7 +24,7 @@ from aitester.services.pending import (
 )
 from aitester.services.project_config import ProjectConfigError
 from aitester.services.session_locator import SessionLocator
-from aitester.services.session_store import SessionStore, open_session_store
+from aitester.services.session_store import open_session_store
 
 
 class _Scripted(ChunkedStreamMixin):

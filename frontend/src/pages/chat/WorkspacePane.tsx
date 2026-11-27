@@ -4,9 +4,9 @@ import {
   type Project, type WsFileResponse, type WsItem,
 } from "../../api/client";
 import { bindDragBar } from "../../components/dragBar";
-import { fmtSize, fmtTime, kbBytes, mdRender, wsIcon } from "../kb/utils";
+import { fmtDocTime, fmtSize, mdRender, utf8Bytes, wsIcon } from "./preview";
 
-/** 中栏文档态（形态照 KbPage.KbDocState；工作区无只读态，mode 只有预览/编辑）。 */
+/** 中栏文档态（工作区无只读态，mode 只有预览/编辑）。 */
 interface WsDoc {
   rel: string;
   name: string;
@@ -17,7 +17,7 @@ interface WsDoc {
   mode: "preview" | "edit";
 }
 
-/** 拖拽夹持：目录树 [180,560]（KB 已裁定的放宽口径）；聊天↔工作区 [260, 内宽-620]（保住聊天区 620）。 */
+/** 拖拽夹持：目录树 [180,560]；聊天↔工作区 [260, 内宽-620]（保住聊天区 620）。 */
 const TW_MIN = 180, TW_MAX = 560, WS_MIN = 260, CHAT_KEEP = 620;
 
 export interface WorkspacePaneProps {
@@ -128,7 +128,7 @@ export default function WorkspacePane({
     });
   }, []);
 
-  /** 原型 kbLoadDir :2381-2385 同款：kids 缺失才拉（懒加载=首次展开触发）。 */
+  /** 目录树懒加载：kids 缺失才拉（首次展开触发）。 */
   const toggleDir = useCallback((rel: string) => {
     if (expandedRef.current[rel]) {
       const next = { ...expandedRef.current };
@@ -203,7 +203,7 @@ export default function WorkspacePane({
       void reloadTree();                      // 体积/mtime 变了，静默收敛树
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        // 语义与 KB 页统一（KbPage.tsx kbWrite 同款）：冲突不覆盖不合并，强载磁盘最新
+        // 写入冲突语义：冲突不覆盖不合并，强载磁盘最新
         onToast("文件在别处被改过，已重新载入磁盘最新内容（未保存的修改已丢弃）");
         void loadDoc(cur.rel, true);
         return;
@@ -324,7 +324,7 @@ export default function WorkspacePane({
               <div className="e-foot">
                 <button className="ws-btn main" title="保存到磁盘" onClick={() => void saveDoc()}>💾 保存</button>
                 <span style={{ fontSize: 11, color: "var(--text-2)" }}>
-                  {fmtSize(kbBytes(doc.content))} · {fmtTime(doc.mtime)}
+                  {fmtSize(utf8Bytes(doc.content))} · {fmtDocTime(doc.mtime)}
                 </span>
               </div>
             </div>

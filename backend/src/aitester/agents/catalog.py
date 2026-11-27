@@ -36,7 +36,6 @@ AGENT_CATALOG: tuple[AgentSpec, ...] = (
             "read_html",
             "ocr",
             "web_search",
-            "knowledge_search",
         ),
     ),
 )
@@ -48,37 +47,9 @@ DEFAULT_AGENT_STATE: dict[str, dict[str, Any]] = {
 
 LEGACY_AGENT_IDS: dict[str, str] = {"a1": "case_design"}
 
-KB_ASSISTANT_SPEC = AgentSpec(
-    id="kb_assistant",
-    icon="📚",
-    name="知识库助手",
-    desc="知识库页内置助手：检索共享知识库、生成写入草案，用户确认后才落盘。",
-    prompt=_load_prompt("kb_assistant"),
-    # 工具面只接 Reme：检索 knowledge_search；写入经 prepare_kb_write 出草案，
-    # 用户确认后走 /api/kb/save → save_to_knowledge（不绑 FS 读写、不直绑 save）。
-    # 维护面同样零写盘出草案：prepare_kb_delete 硬删、prepare_kb_edit 替换正文、
-    # prepare_kb_frontmatter 删元数据字段——落盘只在用户确认后由 /api/kb/* 端点执行（模型不持执行工具）。
-    default_tool_ids=(
-        "knowledge_search",
-        "prepare_kb_write",
-        "prepare_kb_delete",
-        "prepare_kb_edit",
-        "prepare_kb_frontmatter",
-    ),
-)
-
-# 平台功能智能体：刻意不进 AGENT_CATALOG/DEFAULT_AGENT_STATE——能力配置、设置页、
-# 聊天页下拉因此不可见；工具面由 AgentRuntime 强制绑定（spec 裁定②，勿改成走勾选）。
-PLATFORM_AGENT_CATALOG: tuple[AgentSpec, ...] = (KB_ASSISTANT_SPEC,)
-
-
-def is_platform_agent(agent_id: str) -> bool:
-    """平台功能智能体唯一判据：会话闭环据此决定「落不落盘」（spec 裁定）。"""
-    return any(spec.id == agent_id for spec in PLATFORM_AGENT_CATALOG)
-
 
 def find_agent(agent_id: str) -> AgentSpec | None:
-    for spec in (*AGENT_CATALOG, *PLATFORM_AGENT_CATALOG):
+    for spec in AGENT_CATALOG:
         if spec.id == agent_id:
             return spec
     return None

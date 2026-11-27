@@ -31,8 +31,6 @@ def test_capabilities_seed_view(tmp_path: Path) -> None:
         "pwsh",
         "bash",
         "web_search",
-        "knowledge_search",
-        "save_to_knowledge",
     ]
     assert [a["id"] for a in body["agents"]] == ["case_design"]
     agent = body["agents"][0]
@@ -49,7 +47,6 @@ def test_capabilities_seed_view(tmp_path: Path) -> None:
         "read_html",
         "ocr",
         "web_search",
-        "knowledge_search",
     ]
 
 
@@ -114,7 +111,6 @@ def test_disabled_model_falls_back_in_view_without_touching_storage(tmp_path: Pa
         "read_html",
         "ocr",
         "web_search",
-        "knowledge_search",
     ]
 
 

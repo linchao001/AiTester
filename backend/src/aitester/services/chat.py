@@ -7,7 +7,6 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 
 from aitester.adapters.llm import LlmProvider, MockProvider, ProviderConfigError
 from aitester.adapters.tools.base import AiTooler
-from aitester.agents import is_platform_agent
 from aitester.authorization import DEFAULT_PERM_MODE, GateContext, build_gate_context, validate_perm_mode
 from aitester.context import ContextBuilder, PassthroughContextBuilder
 from aitester.kernel import (
@@ -47,9 +46,7 @@ from aitester.storage.task_store import AgentTask
 SYSTEM_PROMPT = "你是 AiTester 测试智能体（骨架占位）。"
 
 # 主聊天：只截 prompt，磁盘保留全量（spec 裁定 6），与 frontend HISTORY_MAX 同一常数。
-# 知识库助手不再截窗：默认不把历史注入 prompt，改由 recall_session_history 工具按需召回。
 HISTORY_MAX = 40
-KB_ASSISTANT_ID = "kb_assistant"
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +61,24 @@ def _queue_item(payload: dict[str, Any]) -> dict[str, Any]:
     if _is_ask(payload):
         return {"kind": _ASK, **{k: payload[k] for k in _ASK_KEYS}}
     return {k: payload[k] for k in _WAIT_KEYS}
+
+
+def _with_memory(
+    messages: list[dict[str, str]], block: str
+) -> list[dict[str, str]]:
+    """把记忆块追加进首条 system 消息（空块原样返回，逐字不变）。
+
+    不新增消息角色、不改 ContextBuilder 协议：注入点只有一个，形状只多一段正文。
+    """
+    if not block or not messages:
+        return messages
+    head, *rest = messages
+    if head.get("role") != "system":
+        # 装配层约定首条恒为 system；真被换掉时不猜位置，直接前置一条，绝不丢记忆
+        return [{"role": "system", "content": block}, head, *rest]
+    content = (head.get("content") or "").rstrip()
+    merged = f"{content}\n\n{block}" if content else block
+    return [{"role": "system", "content": merged}, *rest]
 
 
 @dataclass(frozen=True)
@@ -104,6 +119,7 @@ class ChatService:
         projects: ProjectService | None = None,
         pending: PendingRegistry | None = None,
         checkpoints: Any | None = None,
+        memory: Any | None = None,
     ) -> None:
         self.provider = provider
         self.agent_runtime = agent_runtime
@@ -115,6 +131,8 @@ class ChatService:
         self.pending = pending if pending is not None else PendingRegistry()
         # 检查点（可选）：None=不落盘（存量单测直调、echo 路径）
         self.checkpoints = checkpoints
+        # 记忆层（可选）：None=不启用。它是旁路设施，召回/写入失败都只降级不打断回答
+        self.memory = memory
         # echo 演练链的进程内历史：纯旁路，只为压出七层 trace。
         # 真回合的历史一律在项目的 SessionStore 里，不经过这里。
         self._echo_history: dict[str, list[dict[str, str]]] = {}
@@ -203,22 +221,18 @@ class ChatService:
     ) -> PreparedRun:
         """守门 + 装配 + 记忆选择 + 上下文拼装：全部会以 4xx 结束的段落只在这里存在一份。
 
-        项目维度：所有智能体（含 kb_assistant）都必须绑定项目；落点取项目 dir，
-        Reme 走 ``{dir}/.AiTester``。平台智能体仍不落 session_history / 个人记忆钩子，
-        只保留进程内短窗多轮。
+        项目维度：所有智能体都必须绑定项目；落点取项目 dir。
         """
         if self.agent_runtime is None:
             raise ProviderConfigError(
                 "服务未装配智能体运行时，请通过 create_app 启动后端"
             )
         mode = validate_perm_mode(perm_mode)      # 第一句：非法档位在任何副作用之前 400
-        platform = is_platform_agent(agent_id)
         project = self._guard_project(project_id)
         pid = (project_id or "").strip()
         sid = (session_id or "").strip()
         store = None
-        # 会话落盘对所有智能体一视同仁（含 kb_assistant）：平台助手不再只走进程内短窗，
-        # 历史逐回合落 session_history/<agent>/，供列表与 recall_session_history 工具读回。
+        # 会话落盘对所有智能体一视同仁：历史逐回合落 session_history/<agent>/，供列表读回。
         if self.sessions is not None and pid:
             store = self.sessions.for_agent(pid, agent_id)
         if not sid:
@@ -233,11 +247,11 @@ class ChatService:
             # 项目维度不进键（第 2 片裁定 2），归属就靠这两维判等，detail 经路由 SessionStoreError→404 落到用户
             if existing.agent_id != agent_id:
                 raise SessionStoreError("会话不属于该智能体")
-            # 第二维（第 2 片）：项目归属同判据；平台智能体不落的会话不参与比对
+            # 第二维（第 2 片）：项目归属同判据
             if existing.project_id != pid:
                 raise SessionStoreError("会话不属于该项目")
 
-        # 装配落点：项目 dir（产出物 / 相对路径归位）；平台智能体 Reme 同绑该项目 .AiTester
+        # 装配落点：项目 dir（产出物 / 相对路径归位）
         instance = self.agent_runtime.build(
             agent_id,
             sid,
@@ -250,26 +264,31 @@ class ChatService:
             session_store=store,
         )
 
-        # 会话历史只认真实 sess_ 会话：临时键（如 kb-console）不落盘，历史为空
+        # 会话历史只认真实 sess_ 会话：临时键不落盘，历史为空
         history_store = store if store is not None and is_session_id(sid) else None
 
         # 判定与落点认同一个展开：dir 配成 ~/x 时两侧都看到家目录（第 2 片教训的对称面）
         project_dir = str(Path(project["dir"]).expanduser().resolve())
         key = f"{instance.agent_id}:{sid}"
-        # 上下文机制分层：平台助手（kb_assistant）默认零历史注入——既往对话只落盘，
-        # 需要时由智能体调 recall_session_history 按需召回填充；主聊天仍截最近 HISTORY_MAX。
-        if platform or history_store is None:
+        # 上下文机制：历史截最近 HISTORY_MAX
+        if history_store is None:
             history: list[dict[str, str]] = []
         else:
             history = [
                 {"role": m.role, "content": m.content}
                 for m in history_store.messages(sid)
             ][-HISTORY_MAX:]
+        # 记忆召回：编码层显式调用，拼进 system prompt（未启用/未就绪/出错都得到空串）
+        memory_block = ""
+        if self.memory is not None:
+            memory_block = self.memory.recall(
+                message, agent_id=instance.agent_id, project_id=pid,
+            )
         messages = _to_langchain_messages(
-            self.context.build(instance.system_prompt, history, message)
+            _with_memory(self.context.build(instance.system_prompt, history, message),
+                         memory_block)
         )
-        # 平台智能体：有项目落点但仍不走文件写授权闸（工具面只读检索 + 确认卡写）
-        gate = None if platform else build_gate_context(
+        gate = build_gate_context(
             mode, project_dir, key, self.pending.remembered_for(key),
         )
         return PreparedRun(
@@ -306,6 +325,16 @@ class ChatService:
             store.append(prepared.session_id, "user", prepared.message)
             store.append(prepared.session_id, "assistant", reply,
                          steps=steps, stopped=stopped)
+            # 记忆写入与「会话落盘」同闸门：临时键既不落历史也不进记忆库。
+            # 这里只入队（后台单线程串行抽取），不占 SSE 泵线程。
+            if self.memory is not None:
+                self.memory.remember(
+                    user_text=prepared.message,
+                    reply=reply,
+                    agent_id=prepared.agent_id,
+                    project_id=prepared.project_id,
+                    session_id=prepared.session_id,
+                )
         self.repo.put(f"session:{prepared.key}",
                       {"session_id": prepared.key, "last_reply": reply})
 
@@ -631,13 +660,10 @@ class ChatService:
         sid = prepared.session_id
         title = ""
         steps: list[dict[str, Any]] = []
-        drafts: list[dict[str, Any]] = []
         for event in self.stream_turn(prepared):
             kind = event["type"]
             if kind == "step":
                 steps.append({k: event[k] for k in _STEP_KEYS})
-            elif kind == "draft":
-                drafts.append(event["draft"])
             elif kind == "done":
                 reply = event["reply"]
                 sid = event["session_id"]
@@ -651,7 +677,6 @@ class ChatService:
             "reply": reply,
             "trace": trace,
             "model": prepared.provider.model_ref,
-            "drafts": drafts,
             "steps": steps,
             "session_id": sid,
             "title": title,

@@ -44,8 +44,8 @@ def _stage(marker: str, *, next_hint: str = ""):
             writer({"type": "delta", "round": 1, "text": f"{marker}:逐字"})
             writer({
                 "type": "turn", "round": 1, "text": "", "stopped": False,
-                "tool_calls": [{"id": f"{marker}-c1", "name": "knowledge_search",
-                                "args": {"query": marker}}],
+                "tool_calls": [{"id": f"{marker}-c1", "name": "grep_search",
+                                "args": {"pattern": marker}}],
             })
             writer({"type": "turn", "round": 2, "text": f"[{marker}] 收尾",
                     "stopped": False, "tool_calls": []})

@@ -6,27 +6,21 @@ services/session_store（项目空间的 ``.AiTester/session_history``），所�
 """
 
 from dataclasses import dataclass
-from logging import getLogger
 from typing import Any
 
-from aitester.agents import find_agent, is_platform_agent
+from aitester.agents import find_agent
 from aitester.adapters.llm import LlmProvider
 from aitester.adapters.tools import build_default_registry
 from aitester.adapters.tools.base import AiTooler
 from aitester.adapters.tools.file_tools import FileObservationStore
 from aitester.agents.case_design import CASE_DESIGN_ORCHESTRATION
-from aitester.agents.kb_assistant import KB_ASSISTANT_ORCHESTRATION
 from aitester.kernel import Orchestration
 from aitester.services.capability_config import CapabilityConfigService
 from aitester.services.model_config import ConfigNotFoundError, ModelConfigService
-from aitester.services.session_store import is_session_id
-
-logger = getLogger(__name__)
 
 # 智能体 → 它的编排层。编排随智能体走：每个智能体必须自带一个，这里只做认领。
 _ORCHESTRATIONS: dict[str, Orchestration] = {
     "case_design": CASE_DESIGN_ORCHESTRATION,
-    "kb_assistant": KB_ASSISTANT_ORCHESTRATION,
 }
 
 
@@ -56,12 +50,10 @@ class AgentRuntime:
         capability: CapabilityConfigService,
         model_config: ModelConfigService,
         observations: FileObservationStore | None = None,
-        kb=None,
     ) -> None:
         self._capability = capability
         self._model_config = model_config
         self._observations = observations if observations is not None else FileObservationStore()
-        self._kb = kb
 
     def build(
         self,
@@ -76,14 +68,6 @@ class AgentRuntime:
         if spec is None:
             raise ConfigNotFoundError(f"未知智能体「{agent_id}」")
 
-        # 平台功能智能体短路：必须在任何能力配置读取之前（spec 裁定②）——
-        # kb_assistant 不在 DEFAULT_AGENT_STATE，走 _agent_state 会误抛 ConfigNotFoundError。
-        if is_platform_agent(spec.id):
-            return self._build_platform_agent(
-                spec, session_id, provider_override, cwd=cwd, project_id=project_id,
-                session_store=session_store,
-            )
-
         provider: LlmProvider
         if provider_override is not None:
             provider = provider_override      # 注入即短路，不解析模型（测试缝与内部调用同一入口）
@@ -92,7 +76,6 @@ class AgentRuntime:
                 self._capability.effective_uid(agent_id)
             )
 
-        pid = (project_id or "").strip()
         state: dict[str, Any] = self._capability.agent_state(agent_id)
         tools: list[AiTooler] = []
         if state["tool_ids"]:
@@ -102,9 +85,6 @@ class AgentRuntime:
                 cwd=cwd,
                 session_id=f"{agent_id}:{session_id}",
                 observed=self._observations,
-                kb=self._kb,
-                agent_id=agent_id,
-                project_id=pid,
             )
             tools = registry.get_many(state["tool_ids"])
 
@@ -113,65 +93,5 @@ class AgentRuntime:
             system_prompt=spec.prompt,
             provider=provider,
             tools=tools,
-            orchestration=orchestration_for(spec.id),
-        )
-
-    def _build_platform_agent(
-        self,
-        spec,
-        session_id: str,
-        provider_override: LlmProvider | None,
-        *,
-        cwd: str = ".",
-        project_id: str = "",
-        session_store: Any | None = None,
-    ) -> AgentInstance:
-        """平台功能智能体：强制绑定 spec.default_tool_ids，不读能力配置勾选状态。
-
-        工具面天然按「清单 ∩ 实际可注册集合」收敛（spec 裁定②）：kb 关闭/未注入时
-        knowledge_search / prepare_kb_write 不在注册表，get_many 得空面。
-        必须绑定项目：cwd=项目根，Reme 池键=``{dir}/.AiTester``。
-        会话仍走进程内短窗记忆（不落 session_history）；knowledge junction 由装配期
-        best-effort 预热首启实例挂载（冷 workspace 修复，失败不阻断装配）。
-        """
-        pid = (project_id or "").strip()
-        if not pid:
-            raise ConfigNotFoundError("知识库助手必须先选择项目")
-        provider: LlmProvider
-        if provider_override is not None:
-            provider = provider_override      # 注入即短路，不解析模型（同 build 口径）
-        else:
-            provider = self._model_config.build_provider(self._model_config.default_uid)
-        if self._kb is not None:
-            # 热挂载：knowledge junction 由 reme 实例首启创建；此处 best-effort 跑一次
-            # status 把首启提前到装配期，令首轮 knowledge_search 实例就绪。
-            # 失败绝不影响 build：实例坏时后续 knowledge_search 自会按 503/错误文案收敛。
-            try:
-                self._kb.run_job_sync("status", project_id=pid, agent_id=spec.id)
-            except Exception:  # 预热仅尽力而为，任何异常记录后继续装配
-                logger.warning("kb_assistant 实例预热失败（不影响装配）", exc_info=True)
-        registry = build_default_registry(
-            cwd=cwd,
-            session_id=f"{spec.id}:{session_id}",
-            observed=self._observations,
-            kb=self._kb,
-            agent_id=spec.id,
-            project_id=pid,
-        )
-        tools: list[AiTooler] = registry.get_many(list(spec.default_tool_ids))
-        # 按需召回历史工具：只有拿到真实会话存储且 sid 为 sess_ 形态时才挂上——
-        # 它读的就是本项目本会话的 jsonl，临时键/无存储情形无从读盘，不注册（面自然收敛）。
-        if session_store is not None and is_session_id(session_id):
-            from aitester.adapters.tools.kb_tools import RecallSessionHistoryTool
-
-            tools.append(RecallSessionHistoryTool(
-                store=session_store, session_id=session_id,
-            ))
-        return AgentInstance(
-            agent_id=spec.id,
-            system_prompt=spec.prompt,
-            provider=provider,
-            tools=tools,
-            # 知识库助手把自己的 create_agent 编排层带进来，组合根不分支。
             orchestration=orchestration_for(spec.id),
         )

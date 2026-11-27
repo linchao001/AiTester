@@ -1,8 +1,8 @@
 """L1 事件词表：跨智能体统一的过程块契约。
 
-内核只认这六个词，服务层与前端也只认这六个词：
+内核只认这五个词，服务层与前端也只认这五个词：
 `delta`（逐字正文）/ `call`（模型要调工具）/ `wait`（挂起等人批）/
-`step`（工具已落地）/ `draft`（草案待确认）/ `finish`（回合终帧）。
+`step`（工具已落地）/ `finish`（回合终帧）。
 
 **键集是契约，不是建议**：字段由这里构造，消费侧严格取键、缺字段即 KeyError，
 不兜默认值——兜默认会把「编排层漏发字段」这种真 bug 静默成假绿。
@@ -19,7 +19,6 @@ DELTA = "delta"
 CALL = "call"
 WAIT = "wait"
 STEP = "step"
-DRAFT = "draft"
 FINISH = "finish"
 
 # step / wait：喂给 UI 过程块的字段（严格取键，缺字段即 KeyError）
@@ -28,15 +27,13 @@ STEP_KEYS = ("tool", "ok", "round", "detail")
 DISK_STEP_KEYS = ("tool", "ok", "round", "detail", "result")
 # wait 事件喂给 pending 队列的字段（与 STEP_KEYS 同口径）
 WAIT_KEYS = ("call_id", "tool", "action", "target", "command", "cwd")
-# wait 的第二种形状：整组澄清问答卡。不新增第七个事件词——前端按 `kind` 分派卡片，
+# wait 的第二种形状：整组澄清问答卡。不新增事件词——前端按 `kind` 分派卡片，
 # 六键授权卡不带 `kind` 仍按授权处理，既有消费侧零改动。
 ASK = "ask"
 ASK_KEYS = ("call_id", "title", "questions")
 # 落盘用的一条工具轨迹；result 只进 finish，不外泄到 step
 TRACE_KEYS = ("tool", "result", "ok", "round", "detail")
-FINISH_KEYS = ("reply", "tool_traces", "drafts", "stopped", "pending")
-# 知识库草案的 artifact.kind 取值：只有这四类走 draft 通道，其余 artifact 是模型可见数据
-DRAFT_KINDS = ("save", "delete", "edit", "frontmatter")
+FINISH_KEYS = ("reply", "tool_traces", "stopped", "pending")
 
 
 def _staged(event: dict[str, Any], stage: str) -> dict[str, Any]:
@@ -71,10 +68,6 @@ def step_event(trace: dict[str, Any], stage: str = "") -> dict[str, Any]:
     return _staged({"type": STEP, **{k: trace[k] for k in STEP_KEYS}}, stage)
 
 
-def draft_event(draft: dict[str, Any], stage: str = "") -> dict[str, Any]:
-    return _staged({"type": DRAFT, "draft": draft}, stage)
-
-
 def trace_of(tool: str, result: str, ok: bool, round_no: int, detail: str) -> dict[str, Any]:
     return {"tool": tool, "result": result, "ok": ok, "round": round_no, "detail": detail}
 
@@ -82,7 +75,6 @@ def trace_of(tool: str, result: str, ok: bool, round_no: int, detail: str) -> di
 def finish_event(
     reply: str,
     tool_traces: list[dict[str, Any]],
-    drafts: list[dict[str, Any]],
     stopped: bool,
     pending: bool,
     stage: str = "",
@@ -92,19 +84,13 @@ def finish_event(
         "type": FINISH,
         "reply": reply,
         "tool_traces": tool_traces,
-        "drafts": drafts,
         "stopped": stopped,
         "pending": pending,
     }, stage)
 
 
-def is_draft(artifact: Any) -> bool:
-    """草案判别只看 artifact 结构，不与工具名耦合：带 kind 的 dict 才是草案。"""
-    return isinstance(artifact, dict) and artifact.get("kind") in DRAFT_KINDS
-
-
 def is_ask(payload: Any) -> bool:
-    """问答卡判别与 `is_draft` 同族：只看形状位，不认哪条链路发的。"""
+    """问答卡判别：只看形状位，不认哪条链路发的。"""
     return isinstance(payload, dict) and payload.get("kind") == ASK
 
 

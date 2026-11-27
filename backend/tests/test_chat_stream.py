@@ -1,6 +1,5 @@
 """服务层事件流：守门只有一段、终态才落盘、断开也落截断盘、失败一条不落。"""
 
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,19 +16,11 @@ from aitester.services import ChatService
 from aitester.services.agent_runtime import AgentInstance, AgentRuntime
 from aitester.services.capability_config import CapabilityConfigService
 from aitester.services.model_config import ModelConfigService
-from aitester.services.project_config import ProjectConfigError, ProjectService
+from aitester.services.project_config import ProjectConfigError
 from aitester.services.session_locator import SessionLocator
 from aitester.services.session_store import open_session_store
 from aitester.storage import FileJsonConfigRepository
 from streaming_fakes import CancelAfterProvider, ChunkedStreamMixin, local_tools
-
-
-@pytest.fixture
-def project(tmp_path):
-    root = tmp_path / "reqs"
-    root.mkdir()
-    svc = ProjectService(FileJsonConfigRepository(tmp_path / "projects.json"))
-    return svc, svc.create(name="订单系统", desc="", dir_=str(root), agents=["case_design"])["id"], root
 
 
 def _runtime(tmp_path: Path) -> AgentRuntime:
@@ -210,7 +201,7 @@ def test_send_fold_keeps_trace_and_model(tmp_path, project) -> None:
         "services", "context", "agents", "adapters", "memory", "storage"]
     assert result["model"] == "mock/mock"
     assert result["reply"] == "[mock] 生成用例"
-    assert result["steps"] == [] and result["drafts"] == []
+    assert result["steps"] == []
     assert result["session_id"] == "s1" and result["title"] == ""
 
 

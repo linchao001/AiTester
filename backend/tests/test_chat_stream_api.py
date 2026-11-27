@@ -12,7 +12,6 @@ import threading
 import time
 from importlib import import_module
 from pathlib import Path
-from types import SimpleNamespace
 
 import uvicorn
 from langchain_core.messages import AIMessage
@@ -25,29 +24,12 @@ from aitester.services import ChatService
 from streaming_fakes import ChunkedStreamMixin, sse_frames
 
 
-class _NoopKbManager:
-    kb_root_dir = "kb-root"
-
-    def start(self):
-        pass
-
-    def close_all(self, timeout: float = 30.0):
-        pass
-
-    async def run_job(self, name, *, project_id="default", agent_id="console", **kwargs):
-        return SimpleNamespace(success=True, answer="ok", metadata={})
-
-    def run_job_sync(self, name, *, project_id="default", agent_id="console", **kwargs):
-        return SimpleNamespace(success=True, answer="ok", metadata={})
-
-
 def _app(tmp_path: Path, provider=None):
     application = create_app(
         model_config_path=tmp_path / "m.json",
         capability_config_path=tmp_path / "c.cap.json",
         projects_path=tmp_path / "p.json",
-        settings=Settings(_env_file=None, kb_bases_dir=str(tmp_path / "bases")),
-        kb_manager=_NoopKbManager(),
+        settings=Settings(_env_file=None),
     )
     # brief 原码只在 provider 非 None 时替换 ChatService；create_app 默认那份走模型配置
     # 解析，fresh 配置没有默认模型 → prepare 直接 400。缺省注入 MockProvider 才有流可断

@@ -153,14 +153,6 @@ export default function ProjectFormModal({
             </div>
             <div className="hint">至少选择一个智能体。</div>
           </div>
-          {/* 知识库：默认且不可改，只显示别名（脱敏裁定） */}
-          <div className="field">
-            <label htmlFor="pfKb">知识库 <span className="req">*</span>（默认且不可修改）</label>
-            <div className="ro">
-              <input id="pfKb" type="text" value={project?.kb ?? "kb"} readOnly />
-            </div>
-            <div className="hint">知识库配置默认且不可修改，所有项目共用同一份知识库。</div>
-          </div>
         </div>
         <div className="m-foot">
           <span className="m-tip">{tip}</span>

@@ -1,6 +1,6 @@
 """会话管理三端点：只服务已落盘的 sess_* 会话。
 
-临时键（kb-console 等）在此一律 404——它们的真相在项目 session_history（spec 兼容裁定）。
+临时键（如 console）在此一律 404——它们的真相在项目 session_history（spec 兼容裁定）。
 detail 中文且可照做；不泄露项目目录以外的任何绝对路径。
 """
 
@@ -40,7 +40,7 @@ def sessions_list(
     project_id: str = Query(min_length=1),
 ) -> SessionsResponse:
     # 未知或平台智能体 → 空列表 200：列表是「此处没有会话」，不是错误。
-    # project_id 必填不砸 /kb：三端点按第 1 片口径只服务已落盘的 sess_* 会话，临时键一律 404/空表
+    # project_id 必填：三端点按第 1 片口径只服务已落盘的 sess_* 会话，临时键一律 404/空表
     try:
         store = _locator(request).for_agent(project_id, agent_id)
     except ConfigNotFoundError as exc:
@@ -54,7 +54,7 @@ def sessions_list(
 
 def _to_message(m: ChatMessage) -> ChatMessageInfo:
     # 只读路径容错（裁定 3）：手工编辑或旧格式的落盘行逐条丢弃畸形 steps，不整响应 500，
-    # 其余合法消息照常返回；与 drafts 同款 model_validate 口径——非 dict 元素也归 ValidationError
+    # 其余合法消息照常返回；非 dict 元素按 ValidationError 处理
     # StepInfo 无 result 字段：Pydantic 默认忽略多余键，磁盘全量 result 不会进 API
     steps: list[StepInfo] = []
     for s in m.steps or []:

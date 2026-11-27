@@ -12,7 +12,7 @@ interface Props {
 }
 
 /** 问答卡（原型没有这个状态，属新增）：澄清子图把「实在做不了主的问题」报给用户裁决。
- *  形态复用草案卡 .kb-draft 那族内嵌在气泡里——走的是同一条等待通道，视觉上不该长成另一个东西。 */
+ *  形态复用等待卡那族内嵌在气泡里——走的是同一条等待通道，视觉上不该长成另一个东西。 */
 export default function AskCard(p: Props) {
   // 预填默认表述：default 本就是「跳过时写进正文的那句话」，预填让它成为看得见、可改的选择
   const [answers, setAnswers] = useState<Record<string, string>>(
@@ -26,8 +26,8 @@ export default function AskCard(p: Props) {
   const blank = p.ask.questions.filter((q) => !(answers[q.id] ?? "").trim()).length;
 
   return (
-    // 已答痕迹沿用草案卡 done 的绿：同一句「这一步过去了」的视觉口径，不新造色值
-    <div className={`kb-draft${p.decided !== null ? " done" : ""}`}>
+    // 已答痕迹沿用等待卡 done 的绿：同一句「这一步过去了」的视觉口径，不新造色值
+    <div className={`wait-card${p.decided !== null ? " done" : ""}`}>
       <div className="d-head">
         <span className="d-op">澄清提问</span>
         <span>{p.ask.title}</span>

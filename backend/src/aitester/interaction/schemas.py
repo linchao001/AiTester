@@ -1,4 +1,4 @@
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -18,10 +18,10 @@ class SendRequest(BaseModel):
     session_id: str = ""
     message: str = Field(min_length=1)
     agent_id: str = "case_design"
-    # 必填判据在 service 层（含 kb_assistant：必须先选项目）
+    # 必填判据在 service 层：必须先选项目
     project_id: str = ""
     # 三档权限（第 5 片）：缺省 free = 零行为变化；合法性由 auth_rules.validate_perm_mode 判，
-    # 这里不做 Literal——/kb 与旧客户端不发这字段，而中文 detail 要过路由的 _GUARD_MAP
+    # 这里不做 Literal——旧客户端不发这字段，而中文 detail 要过路由的 _GUARD_MAP
     perm_mode: str = "free"
 
 
@@ -32,46 +32,6 @@ class StreamStopRequest(BaseModel):
 
 class StreamStopResponse(BaseModel):
     ok: bool
-
-
-class KbDraft(BaseModel):
-    """助手草案（写入/维护统一卡片），确认后走对应 /api/kb/* 端点→ Reme job。
-
-    kind 为判别子：“save”走 save_to_knowledge（title/content/bucket）；
-    “delete”看 path；“edit”看 path/old/new；“frontmatter”看 path/keys。
-    保存类以外的 kind 不使用 title/content/bucket（默认空），卡片按 kind 分支渲染。
-    path/abs_display 仅供展示预期落点；base/mtime 保留兼容，Reme 确认路径不用。
-    """
-
-    kind: Literal["save", "delete", "edit", "frontmatter"] = "save"
-    title: str = ""
-    content: str = ""
-    bucket: str = ""
-    summary: str = ""
-    op: str = "create"
-    path: str = ""
-    abs_display: str = ""
-    base: str | None = None
-    mtime: int = 0
-    keys: list[str] = Field(default_factory=list)
-    old: str = ""
-    new: str = ""
-
-    @model_validator(mode="after")
-    def _require_per_kind(self) -> "KbDraft":
-        """按 kind 收口必填：在 SSE 序列化边界（router._draft_frame）拦下缺料草案，
-        不敿整条流；真正的落盘护栏在确认端点侧再验一层。"""
-        if self.kind == "save":
-            if not (self.title.strip() and self.content.strip() and self.bucket.strip()):
-                raise ValueError("save draft requires non-empty title/content/bucket")
-        else:
-            if not self.path.strip():
-                raise ValueError(f"{self.kind} draft requires a non-empty target path")
-        if self.kind == "edit" and not self.old:
-            raise ValueError("edit draft requires non-empty old text")
-        if self.kind == "frontmatter" and not self.keys:
-            raise ValueError("frontmatter draft requires at least one key")
-        return self
 
 
 class StepInfo(BaseModel):
@@ -260,92 +220,95 @@ class ToolEnabledUpdate(BaseModel):
     enabled: bool
 
 
-class KbSearchRequest(BaseModel):
-    query: str
-    limit: int = Field(default=5, ge=1, le=100)
-    bucket: str = "all"
+class MemoryRuntimeInfo(BaseModel):
+    """记忆层运行态：state ∈ disabled/idle/starting/ready/failed。"""
+
+    state: str
+    error: str = ""
+    mode: str = ""
+    enabled: bool = False
+    root: str = ""
 
 
-class KbSaveRequest(BaseModel):
-    title: str
-    content: str
-    bucket: str = "business/wiki"
-    # Reme 实例按项目 workspace 定位（{dir}/.AiTester），save 必须带项目，否则空 project_id 会触发「必须绑定项目」
-    project_id: str = ""
+class MemoryLlmView(BaseModel):
+    uid: str = ""
+    base_url: str = ""
+    model: str = ""
+    max_tokens: int = 2000
+    has_key: bool = False
+    key_masked: str = ""
 
 
-class KbDeleteRequest(BaseModel):
-    """确认后执行硬删：path 为归一后、护栏复验的 knowledge/... 单文件。"""
-
-    path: str
-    project_id: str = ""
-
-
-class KbEditRequest(BaseModel):
-    """确认后执行正文替换：只动 body，护栏复验 path；new='' 即删命中文本。"""
-
-    path: str
-    old: str
-    new: str = ""
-    project_id: str = ""
+class MemoryEmbeddingView(BaseModel):
+    base_url: str = ""
+    model: str = ""
+    dimensions: int = 1024
+    has_key: bool = False
+    key_masked: str = ""
 
 
-class KbFrontmatterDeleteRequest(BaseModel):
-    """确认后执行删 frontmatter 字段：keys 由端点侧 filter 复验（去受保护 key）。"""
-
-    path: str
-    keys: list[str] = Field(default_factory=list)
-    project_id: str = ""
+class MemoryRecallView(BaseModel):
+    limit: int = 6
+    min_score: float = 0.4
 
 
-class KbInboxStemRequest(BaseModel):
-    stem: str
+class MemoryWriteView(BaseModel):
+    enabled: bool = True
 
 
-class KbInboxMergeRequest(BaseModel):
-    stem: str
-    target_path: str = ""
-    mode: str = "REFINE"
+class MemoryConfigResponse(BaseModel):
+    enabled: bool
+    mode: str
+    mode_notes: dict[str, str] = {}
+    llm: MemoryLlmView
+    embedding: MemoryEmbeddingView
+    recall: MemoryRecallView
+    write: MemoryWriteView
+    runtime: MemoryRuntimeInfo
 
 
-class KbResponse(BaseModel):
-    success: bool
-    answer: Any = ""
-    metadata: dict[str, Any] = Field(default_factory=dict)
+class MemoryEnabledUpdate(BaseModel):
+    enabled: bool
 
 
-class KbIndexCounts(BaseModel):
-    added: int = 0
-    modified: int = 0
-    deleted: int = 0
+class MemoryModeUpdate(BaseModel):
+    # 合法性由服务层判（中文 detail 要过路由），这里不做 Literal
+    mode: str
 
 
-class KbIndexResult(BaseModel):
-    project_id: str
-    counts: KbIndexCounts = Field(default_factory=KbIndexCounts)
-    elapsed_ms: int = 0
-    success: bool = True
-    cleared: bool = False
-    error: str | None = None
+class MemoryLlmUpdate(BaseModel):
+    uid: str | None = None
+    base_url: str | None = None
+    # 空串 = 不改（前端不回传明文 Key）
+    api_key: str | None = None
+    model: str | None = None
+    max_tokens: int | None = None
 
 
-class KbIndexResponse(BaseModel):
-    """索引同步 / 全量重建的产品响应（相对 browse 直读，只影响检索派生索引）。"""
+class MemoryEmbeddingUpdate(BaseModel):
+    base_url: str | None = None
+    api_key: str | None = None
+    model: str | None = None
+    dimensions: int | None = None
 
-    success: bool
-    results: list[KbIndexResult]
-    total_elapsed_ms: int = 0
+
+class MemoryRecallUpdate(BaseModel):
+    limit: int | None = None
+    min_score: float | None = None
+
+
+class MemoryWriteUpdate(BaseModel):
+    enabled: bool
 
 
 class ProjectInfo(BaseModel):
-    """项目条目：kb 只回别名，真实知识库 id 与实体路径不外泄。"""
+    """项目条目。"""
 
     id: str
     name: str
     desc: str
     dir: str
     agents: list[str]
-    kb: str
     session_count: int = 0
     # 无默认值：可达与否必须每次现探测，给个「可达」默认就等于把没探过的项目伪装成能写
     dir_exists: bool
@@ -360,7 +323,6 @@ class ProjectCreateRequest(BaseModel):
     desc: str = ""
     dir: str
     agents: list[str]
-    kb: str | None = None
 
 
 class ProjectUpdateRequest(BaseModel):
@@ -369,7 +331,6 @@ class ProjectUpdateRequest(BaseModel):
     agents: list[str]
     # 不可改字段：不传即不改，传了必须与原值相同（判等在服务层）
     dir: str | None = None
-    kb: str | None = None
 
 
 class PickDirRequest(BaseModel):
@@ -409,3 +370,85 @@ class ChatMessageInfo(BaseModel):
 class SessionMessagesResponse(BaseModel):
     session_id: str
     messages: list[ChatMessageInfo]
+
+
+class DeviceInfo(BaseModel):
+    """设备条目：connected / latency_ms / probe_reason 是读侧现探测的组合字段，不落盘。
+
+    SSH 账号按设备类型取默认值，不作为设备字段对外暴露。
+    """
+
+    id: str
+    name: str
+    kind: str = ""
+    addr: str
+    connected: bool
+    latency_ms: int | None = None
+    probe_reason: str = ""
+    updated: str
+
+
+class DevicesResponse(BaseModel):
+    devices: list[DeviceInfo]
+
+
+class DeviceCreateRequest(BaseModel):
+    name: str
+    kind: str = ""
+    addr: str
+
+
+class DeviceUpdateRequest(BaseModel):
+    name: str
+    kind: str = ""
+    addr: str
+
+
+class DeployStartRequest(BaseModel):
+    device_ids: list[str] = Field(default_factory=list)
+    package_url: str
+
+
+class DeployTaskInfo(BaseModel):
+    """部署任务快照：log 只返回 offset 之后的增量，next_offset 供前端下次续读。"""
+
+    task_id: str
+    device_id: str
+    device_name: str
+    host: str
+    status: str
+    log: str = ""
+    next_offset: int = 0
+    error: str = ""
+    started_at: float
+    finished_at: float | None = None
+
+
+class DeployTasksResponse(BaseModel):
+    tasks: list[DeployTaskInfo]
+
+
+class DeployRecordInfo(BaseModel):
+    """部署记录摘要：刷新页面或重启进程后仍可回看。"""
+
+    task_id: str
+    device_id: str
+    device_name: str
+    host: str
+    package_url: str
+    status: str
+    error: str = ""
+    started_at: float
+    finished_at: float | None = None
+
+
+class DeployRecordsResponse(BaseModel):
+    records: list[DeployRecordInfo]
+
+
+class DeployRecordLogResponse(BaseModel):
+    task_id: str
+    status: str
+    log: str = ""
+    next_offset: int = 0
+    error: str = ""

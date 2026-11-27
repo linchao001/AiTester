@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-from aitester.kb.aliases import PROJECT_KB_DEFAULT
 from aitester.services.model_config import ConfigNotFoundError
 from aitester.services.project_config import (
     DESC_MAX,
@@ -51,8 +50,7 @@ def test_seed_is_empty_and_persisted(tmp_path):
 
 def test_create_defaults_and_view_keys(svc):
     p = _mk(svc)
-    assert set(p) == {"id", "name", "desc", "dir", "agents", "kb"}
-    assert p["kb"] == PROJECT_KB_DEFAULT
+    assert set(p) == {"id", "name", "desc", "dir", "agents"}
     assert p["id"].startswith("proj_")
     # 恒 0 已从服务层摘掉：session_count 属「项目 × 会话」的组合事实，只由路由用 SessionStore 现算
     assert "session_count" not in svc.list_projects()[0]
@@ -105,25 +103,9 @@ def test_agents_required_deduped_and_whitelisted(svc):
         _mk(svc, name="无智能体", agents=[])
     with pytest.raises(ProjectConfigError, match="未知智能体"):
         _mk(svc, name="假智能体", agents=["nope"])
-    # 平台内置智能体不出现在可见目录，也不允许被项目启用
-    assert "kb_assistant" not in visible_agent_ids()
-    with pytest.raises(ProjectConfigError, match="不可启用"):
-        _mk(svc, name="平台智能体", agents=["kb_assistant"])
     head = visible_agent_ids()[0]
     p = _mk(svc, name="去重", agents=[head, head])
     assert p["agents"] == [head]
-
-
-def test_kb_alias_must_be_registered(svc):
-    with pytest.raises(ProjectConfigError, match="未知知识库"):
-        _mk(svc, name="坏KB", kb="zhb_kb")
-    assert _mk(svc, name="默认KB")["kb"] == PROJECT_KB_DEFAULT
-
-
-def test_view_never_leaks_real_kb_identity(svc):
-    _mk(svc)
-    blob = str(svc.list_projects()).lower()
-    assert "zhb" not in blob
 
 
 def test_get_unknown_id_raises_404_style(svc):
@@ -148,21 +130,17 @@ def test_update_name_desc_agents_only(svc):
         svc.update(p["id"], name="会员中心", desc="", agents=ids)
 
 
-def test_update_immutable_dir_and_kb_idempotent(svc):
+def test_update_immutable_dir_idempotent(svc):
     p = _mk(svc)
     # 幂等路径：整体提交原值要原样返回整个对象，不只是 id 对上
     assert svc.update(p["id"], name=p["name"], desc=p["desc"], agents=p["agents"],
-                      dir_=p["dir"], kb=p["kb"]) == p
+                      dir_=p["dir"]) == p
     with pytest.raises(ProjectConfigError, match="本地文件目录创建后不可修改"):
         svc.update(p["id"], name=p["name"], desc=p["desc"], agents=p["agents"], dir_="E:/other")
     # 被拒的调用不得部分改写
     after_dir_reject = svc.get(p["id"])
-    assert after_dir_reject["dir"] == p["dir"] and after_dir_reject["kb"] == p["kb"]
-    with pytest.raises(ProjectConfigError, match="知识库配置创建后不可修改"):
-        svc.update(p["id"], name=p["name"], desc=p["desc"], agents=p["agents"], kb="other")
-    after_kb_reject = svc.get(p["id"])
-    assert after_kb_reject["dir"] == p["dir"] and after_kb_reject["kb"] == p["kb"]
-    assert after_dir_reject == p and after_kb_reject == p
+    assert after_dir_reject["dir"] == p["dir"]
+    assert after_dir_reject == p
 
 
 def test_update_accepts_uncleaned_same_dir(svc):
@@ -177,7 +155,7 @@ def test_update_does_not_revalidate_frozen_dir(tmp_path):
     repo = FileJsonConfigRepository(tmp_path / "projects.json")
     repo.save({"version": 1, "projects": [
         {"id": "proj_aaaaaaaa", "name": "旧项目", "desc": "", "dir": "relative/old",
-         "agents": [visible_agent_ids()[0]], "kb": "kb"}]})
+         "agents": [visible_agent_ids()[0]]}]})
     svc = ProjectService(repo)
     got = svc.update("proj_aaaaaaaa", name="旧项目改名", desc="", agents=visible_agent_ids())
     assert got["name"] == "旧项目改名" and got["dir"] == "relative/old"
@@ -198,14 +176,13 @@ def test_normalization_self_heals_hand_edited_junk(tmp_path):
     repo = FileJsonConfigRepository(tmp_path / "projects.json")
     repo.save({"version": 1, "projects": [
         "not-a-dict",
-        {"id": "evil/..", "name": "  坏 id  ", "dir": "D:/x", "agents": ["ghost"], "kb": "nope"},
+        {"id": "evil/..", "name": "  坏 id  ", "dir": "D:/x", "agents": ["ghost"]},
         {"name": "", "dir": "", "agents": []},
     ]})
     svc = ProjectService(repo)
     rows = svc.list_projects()
     assert len(rows) == 2
     assert all(r["id"].startswith("proj_") for r in rows)
-    assert all(r["kb"] == PROJECT_KB_DEFAULT for r in rows)
     assert all(set(r["agents"]) <= set(visible_agent_ids()) for r in rows)
     assert rows[1]["name"] == "未命名项目"
     # 自愈结果立即回写：磁盘不再留坏形状

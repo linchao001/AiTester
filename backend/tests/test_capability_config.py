@@ -82,7 +82,7 @@ def test_first_start_seeds_and_persists(tmp_path: Path) -> None:
             "default_uid": "",
             "tool_ids": ["read", "write", "edit", "grep_search", "glob_search",
                          "read_html",
-                         "ocr", "web_search", "knowledge_search"],
+                         "ocr", "web_search"],
         },
     }
 
@@ -147,7 +147,7 @@ def test_seed_identical_config_is_not_rewritten(tmp_path: Path) -> None:
     assert missing.save_calls == 1
 
 
-def test_catalog_seeds_exactly_one_agent_and_eleven_tools() -> None:
+def test_catalog_seeds_exactly_one_agent_and_ten_tools() -> None:
     assert [s.id for s in AGENT_CATALOG] == ["case_design"]
     assert AGENT_CATALOG[0].name == "用例设计智能体"
     assert [t["id"] for t in TOOL_CATALOG] == [
@@ -161,8 +161,6 @@ def test_catalog_seeds_exactly_one_agent_and_eleven_tools() -> None:
         "pwsh",
         "bash",
         "web_search",
-        "knowledge_search",
-        "save_to_knowledge",
     ]
 
 
@@ -210,7 +208,6 @@ def test_get_view_agent_carries_readonly_prompt(tmp_path: Path) -> None:
         "read_html",
         "ocr",
         "web_search",
-        "knowledge_search",
     ]
 
 
@@ -307,7 +304,6 @@ def test_set_agent_tools_rejects_disabled_tool(tmp_path: Path) -> None:
         "read_html",
         "ocr",
         "web_search",
-        "knowledge_search",
     ]
 
 
@@ -389,7 +385,6 @@ def test_disable_tool_strips_every_agent(tmp_path: Path) -> None:
         "read_html",
         "ocr",
         "web_search",
-        "knowledge_search",
     ]
 
 
@@ -472,14 +467,14 @@ def test_agent_state_returns_copy_and_is_public(tmp_path: Path) -> None:
     assert state == {
         "default_uid": "",
         "tool_ids": ["read", "write", "edit", "grep_search", "glob_search", "read_html", "ocr",
-                     "web_search", "knowledge_search"],
+                     "web_search"],
     }
     state["tool_ids"].append("pwsh")
     state["default_uid"] = "hacked"
     assert capability.agent_state("case_design") == {
         "default_uid": "",
         "tool_ids": ["read", "write", "edit", "grep_search", "glob_search", "read_html", "ocr",
-                     "web_search", "knowledge_search"],
+                     "web_search"],
     }
 
 

@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from aitester.agents.case_design import build_agent_graph

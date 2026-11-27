@@ -1,7 +1,6 @@
 import json
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -11,29 +10,13 @@ from aitester.config import Settings
 from aitester.main import create_app
 
 
-# 与 test_kb_browse.py 同款：项目端点不碰 reme，注入假 manager 免起真实实例
-class _NoopKbManager:
-    def start(self):
-        pass
-
-    def close_all(self, timeout: float = 30.0):
-        pass
-
-    async def run_job(self, name, *, project_id="default", agent_id="console", **kwargs):
-        return SimpleNamespace(success=True, answer="ok", metadata={})
-
-    def run_job_sync(self, name, *, project_id="default", agent_id="console", **kwargs):
-        return SimpleNamespace(success=True, answer="ok", metadata={})
-
-
 def _app(tmp_path: Path):
     """与 client fixture 同款装配，但返回 app 本体——用例要摸 application.state.sessions。"""
     return create_app(
         model_config_path=tmp_path / "m.json",
         capability_config_path=tmp_path / "c.json",
         projects_path=tmp_path / "projects.json",
-        settings=Settings(_env_file=None, kb_bases_dir=str(tmp_path / "bases")),
-        kb_manager=_NoopKbManager(),
+        settings=Settings(_env_file=None),
     )
 
 
@@ -78,17 +61,17 @@ def test_list_is_empty_json_array(client):
     assert resp.json() == {"projects": []}
 
 
-def test_create_returns_201_with_kb_alias_and_zero_sessions(client):
+def test_create_returns_201_with_zero_sessions(client):
     resp = client.post("/api/projects", json=_body(client))
     assert resp.status_code == 201
     p = resp.json()
-    assert p["kb"] == "kb" and p["dir_exists"] is True    # 默认目录真实存在（创建口已拦不存在）
+    assert p["dir_exists"] is True    # 默认目录真实存在（创建口已拦不存在）
     assert p["session_count"] == 0                        # 测试名承诺的那一钉：新项目零会话
-    assert set(p) == {"id", "name", "desc", "dir", "agents", "kb", "session_count", "dir_exists"}
+    assert set(p) == {"id", "name", "desc", "dir", "agents", "session_count", "dir_exists"}
     assert client.get("/api/projects").json()["projects"][0]["id"] == p["id"]
 
 
-def test_response_body_never_contains_real_kb_identity(client):
+def test_response_body_never_contains_backend_identity(client):
     created = client.post("/api/projects", json=_body(client))
     updated = client.put(f"/api/projects/{created.json()['id']}", json=_body(client))
     assert "zhb" not in created.text.lower()
@@ -104,26 +87,29 @@ def test_create_persists_to_injected_path_not_data_dir(client, tmp_path):
 
 def test_default_config_lives_in_home_app_dir(tmp_path, monkeypatch):
     """不注入路径时，应用级配置落在 `~/.AiTester`，不再写进代码仓库的 backend/data。"""
-    import aitester.main as main_module
+    from aitester import config as config_module
 
-    assert main_module.APP_DATA_DIR == Path.home() / ".AiTester"
-    monkeypatch.setattr(main_module, "APP_DATA_DIR", tmp_path / ".AiTester")
-    application = create_app(settings=Settings(_env_file=None),
-                             kb_manager=_NoopKbManager())
+    assert config_module.APP_DATA_DIR == Path.home() / ".AiTester"
+    # 唯一定义点在 config；main 与 memory/ 都经 app_data_dir() 现取
+    monkeypatch.setattr(config_module, "APP_DATA_DIR", tmp_path / ".AiTester")
+    application = create_app(settings=Settings(_env_file=None))
     c = TestClient(application)
     c.post("/api/projects", json=_body(c))
     assert (tmp_path / ".AiTester" / "projects.json").exists()
     assert not (tmp_path / "data").exists()
+    # 记忆层也归口在应用级目录：配置跟着 projects.json 走，记忆库根在 ~/.AiTester/mem
+    assert (tmp_path / ".AiTester" / "memory_config.json").exists()
+    assert c.get("/api/memory").json()["runtime"]["root"] == str(
+        tmp_path / ".AiTester" / "mem"
+    )
 
 
 def test_validation_maps_to_400_with_chinese_detail(client):
     assert client.post("/api/projects", json=_body(client, name="  ")).status_code == 400
     bad = client.post("/api/projects", json=_body(client, dir="work/order"))
     assert bad.status_code == 400 and "绝对路径" in bad.json()["detail"]
-    agents = client.post("/api/projects", json=_body(client, agents=["kb_assistant"]))
-    assert agents.status_code == 400 and "不可启用" in agents.json()["detail"]
-    kb = client.post("/api/projects", json=_body(client, kb="zhb_kb"))
-    assert kb.status_code == 400 and "未知知识库" in kb.json()["detail"]
+    agents = client.post("/api/projects", json=_body(client, agents=["ghost"]))
+    assert agents.status_code == 400 and "未知智能体" in agents.json()["detail"]
 
 
 def test_create_rejects_missing_dir_as_400(client, tmp_path):
@@ -148,13 +134,11 @@ def test_update_immutable_fields_and_unknown_id(client):
     pid = client.post("/api/projects", json=_body(client)).json()["id"]
     ok = client.put(f"/api/projects/{pid}", json=_body(client, name="支付中心"))
     assert ok.status_code == 200 and ok.json()["name"] == "支付中心"
-    # 不带 dir/kb 也合法（不传即不改）
+    # 不带 dir 也合法（不传即不改）
     assert client.put(f"/api/projects/{pid}", json={
         "name": "支付中心", "desc": "", "agents": ["case_design"]}).status_code == 200
     clash = client.put(f"/api/projects/{pid}", json=_body(client, dir="E:/x"))
     assert clash.status_code == 400 and "本地文件目录" in clash.json()["detail"]
-    kb = client.put(f"/api/projects/{pid}", json=_body(client, kb="other"))
-    assert kb.status_code == 400 and "知识库配置" in kb.json()["detail"]
     ghost = client.put("/api/projects/proj_00000000", json=_body(client, name="幽灵"))
     assert ghost.status_code == 404 and "未知项目" in ghost.json()["detail"]
 
@@ -175,10 +159,10 @@ def test_unknown_project_id_404(client):
 
 def test_malformed_project_items_self_heal_on_read(tmp_path):
     (tmp_path / "projects.json").write_text(
-        '{"version":1,"projects":[{"id":"evil","name":"坏","dir":"D:/x","agents":["ghost"],"kb":"nope"}]}',
+        '{"version":1,"projects":[{"id":"evil","name":"坏","dir":"D:/x","agents":["ghost"]}]}',
         encoding="utf-8")
     row = TestClient(_app(tmp_path)).get("/api/projects").json()["projects"][0]
-    assert row["id"].startswith("proj_") and row["kb"] == "kb"
+    assert row["id"].startswith("proj_")
     assert row["agents"] == ["case_design"]
 
 
@@ -213,7 +197,7 @@ def test_nul_byte_in_stored_dir_yields_false_not_500(tmp_path) -> None:
     (tmp_path / "projects.json").write_text(
         json.dumps({"version": 1, "projects": [
             {"id": "proj_aaaaaaaa", "name": "带 NUL", "desc": "", "dir": "D:/work\x00x",
-             "agents": ["case_design"], "kb": "kb"}]},
+             "agents": ["case_design"]}]},
             ensure_ascii=False),
         encoding="utf-8")
     row = _get(_app(tmp_path))["projects"][0]

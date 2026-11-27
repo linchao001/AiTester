@@ -35,7 +35,7 @@ def _contents(messages: list) -> list[str]:
 def test_triage_reads_the_latest_user_sentence() -> None:
     """分诊只看用户刚说的那句；子图跑完回到中枢则读接力，没给就收尾。"""
     plan = make_supervisor()
-    plain = {"messages": [HumanMessage(content="帮我按知识库设计会议模块的用例")]}
+    plain = {"messages": [HumanMessage(content="帮我按需求文档设计会议模块的用例")]}
     ask = {"messages": [HumanMessage(content="需求还不清楚，先做需求澄清再设计")]}
     assert plan(plain) == CONVERSE
     assert plan(ask) == CLARIFY
@@ -49,7 +49,7 @@ def test_triage_reads_the_latest_user_sentence() -> None:
 def test_plain_request_runs_converse_only() -> None:
     """常态路径：通用子图跑一轮就结束，澄清规程一个字都不进模型视野。"""
     provider = ScriptedProvider([AIMessage(content="我先看项目资料，再给设计顺序。")])
-    events = _run(provider, "帮我按知识库里的会议模块设计测试用例")
+    events = _run(provider, "帮我按需求文档里的会议模块设计测试用例")
 
     assert events[-1]["reply"] == "我先看项目资料，再给设计顺序。"
     assert len(provider.calls) == 1

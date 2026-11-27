@@ -2,25 +2,29 @@ import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   getCapabilities,
+  getMemory,
   getModels,
   putDefault,
   type CapabilityResponse,
+  type MemoryConfigResponse,
   type ModelsResponse,
 } from "../api/client";
 import AgentPane from "../components/settings/AgentPane";
+import MemoryPane from "../components/settings/MemoryPane";
 import ModelPane from "../components/settings/ModelPane";
 import ToolPane from "../components/settings/ToolPane";
 
-type SettingsTab = "model" | "agent" | "tool";
+type SettingsTab = "model" | "agent" | "tool" | "memory";
 
 const SECTIONS: { id: SettingsTab; icon: string; label: string; desc: string }[] = [
   { id: "model", icon: "🧠", label: "模型设置", desc: "配置提供商 API Key 与可用模型" },
   { id: "agent", icon: "🤖", label: "智能体配置", desc: "为内置智能体指定默认模型与携带工具" },
   { id: "tool", icon: "🛠", label: "工具", desc: "启用或禁用智能体可调用的内置工具" },
+  { id: "memory", icon: "🧩", label: "记忆", desc: "记忆底座 Hy Memory：启用、模型与召回参数" },
 ];
 
 function isTab(value: string | null): value is SettingsTab {
-  return value === "model" || value === "agent" || value === "tool";
+  return value === "model" || value === "agent" || value === "tool" || value === "memory";
 }
 
 interface SettingsPageProps {
@@ -35,14 +39,16 @@ export default function SettingsPage({ onChanged }: SettingsPageProps) {
 
   const [models, setModels] = useState<ModelsResponse | null>(null);
   const [caps, setCaps] = useState<CapabilityResponse | null>(null);
+  const [memory, setMemory] = useState<MemoryConfigResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(() => {
-    Promise.all([getModels(), getCapabilities()])
-      .then(([m, c]) => {
+    Promise.all([getModels(), getCapabilities(), getMemory()])
+      .then(([m, c, mem]) => {
         setModels(m);
         setCaps(c);
+        setMemory(mem);
         setError(null);
       })
       .catch((e: Error) => setError(e.message));
@@ -78,6 +84,23 @@ export default function SettingsPage({ onChanged }: SettingsPageProps) {
       setError(null);
       try {
         setCaps(await action());
+        onChanged();
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        setSaving(false);
+      }
+    },
+    [saving, onChanged],
+  );
+
+  const runMemory = useCallback(
+    async (action: () => Promise<MemoryConfigResponse>): Promise<void> => {
+      if (saving) return;
+      setSaving(true);
+      setError(null);
+      try {
+        setMemory(await action());
         onChanged();
       } catch (e) {
         setError((e as Error).message);
@@ -127,7 +150,7 @@ export default function SettingsPage({ onChanged }: SettingsPageProps) {
         </div>
         {error !== null && <div className="set-tip err">{error}</div>}
         <div className="set-main-body">
-          {models === null || caps === null ? (
+          {models === null || caps === null || memory === null ? (
             <div className="set-right">
               <p className="mdl-empty">
                 {error === null ? "加载中…" : "配置加载失败，请刷新页面重试"}
@@ -143,6 +166,14 @@ export default function SettingsPage({ onChanged }: SettingsPageProps) {
               </div>
               <div className="set-pane" hidden={tab !== "tool"}>
                 <ToolPane caps={caps} saving={saving} onAction={runCaps} />
+              </div>
+              <div className="set-pane" hidden={tab !== "memory"}>
+                <MemoryPane
+                  memory={memory}
+                  models={models}
+                  saving={saving}
+                  onAction={runMemory}
+                />
               </div>
             </>
           )}

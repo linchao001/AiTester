@@ -1,26 +1,9 @@
 import json
 from pathlib import Path
-from types import SimpleNamespace
-
 from fastapi.testclient import TestClient
 
 from aitester.config import Settings
 from aitester.main import create_app
-
-
-# 装配蓝本 = test_api_projects.py 的 _app：项目端点不碰 reme，注入假 manager 免起真实实例
-class _NoopKbManager:
-    def start(self):
-        pass
-
-    def close_all(self, timeout: float = 30.0):
-        pass
-
-    async def run_job(self, name, *, project_id="default", agent_id="console", **kwargs):
-        return SimpleNamespace(success=True, answer="ok", metadata={})
-
-    def run_job_sync(self, name, *, project_id="default", agent_id="console", **kwargs):
-        return SimpleNamespace(success=True, answer="ok", metadata={})
 
 
 def _app(tmp_path: Path):
@@ -28,8 +11,7 @@ def _app(tmp_path: Path):
         model_config_path=tmp_path / "m.json",
         capability_config_path=tmp_path / "c.json",
         projects_path=tmp_path / "projects.json",
-        settings=Settings(_env_file=None, kb_bases_dir=str(tmp_path / "bases")),
-        kb_manager=_NoopKbManager(),
+        settings=Settings(_env_file=None),
     )
 
 
@@ -92,7 +74,7 @@ def test_nul_dir_answers_404_not_500(tmp_path):
     (tmp_path / "projects.json").write_text(
         json.dumps({"version": 1, "projects": [
             {"id": "proj_aaaaaaaa", "name": "带 NUL", "desc": "", "dir": "D:/work\x00x",
-             "agents": ["case_design"], "kb": "kb"}]}, ensure_ascii=False),
+             "agents": ["case_design"]}]}, ensure_ascii=False),
         encoding="utf-8")
     with TestClient(_app(tmp_path)) as c:
         r = c.get("/api/projects/proj_aaaaaaaa/browse/tree")

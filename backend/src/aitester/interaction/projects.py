@@ -1,6 +1,5 @@
 """项目接口：CRUD 四端点。校验失败 400、未知 id 404，detail 中文且可照做。
 
-响应只回知识库别名（`kb`），不回 reme 知识库 id 或实体根路径（脱敏裁定）。
 `session_count` 与 `dir_exists` 是读侧组合字段：项目真相（ProjectService）× 会话真相
 （SessionStore）× 磁盘实况（只读探测），三个真相源都在响应现算，不由服务层伪造。
 """
@@ -15,7 +14,6 @@ from aitester.interaction.schemas import (
     ProjectsResponse,
     ProjectUpdateRequest,
 )
-from aitester.kb.aliases import PROJECT_KB_DEFAULT
 from aitester.services.model_config import ConfigNotFoundError
 from aitester.services.project_config import (
     ProjectConfigError,
@@ -60,7 +58,6 @@ def projects_create(req: ProjectCreateRequest, request: Request) -> ProjectInfo:
             desc=req.desc,
             dir_=req.dir,
             agents=req.agents,
-            kb=req.kb if req.kb is not None else PROJECT_KB_DEFAULT,
         )
     except ProjectConfigError as exc:
         raise HTTPException(status_code=400, detail=exc.detail) from exc
@@ -72,7 +69,7 @@ def projects_update(project_id: str, req: ProjectUpdateRequest, request: Request
     try:
         updated = _svc(request).update(
             project_id, name=req.name, desc=req.desc, agents=req.agents,
-            dir_=req.dir, kb=req.kb,
+            dir_=req.dir,
         )
     except ConfigNotFoundError as exc:
         raise HTTPException(status_code=404, detail=exc.detail) from exc
@@ -84,16 +81,8 @@ def projects_update(project_id: str, req: ProjectUpdateRequest, request: Request
 @router.delete("/{project_id}", status_code=204)
 def projects_delete(project_id: str, request: Request) -> None:
     try:
-        # 删配置前记下 dir，供 Reme 摘实例（聊天历史仍留在项目 dir，不随配置删）
-        project_dir = _svc(request).get(project_id)["dir"]
         _svc(request).delete(project_id)
     except ConfigNotFoundError as exc:
         raise HTTPException(status_code=404, detail=exc.detail) from exc
     except ProjectConfigError as exc:
         raise HTTPException(status_code=400, detail=exc.detail) from exc
-    kb = getattr(request.app.state, "kb_manager", None)
-    drop = getattr(kb, "drop_workspace", None)
-    if callable(drop):
-        from aitester.project_runtime import project_runtime_root
-
-        drop(project_runtime_root(project_dir))

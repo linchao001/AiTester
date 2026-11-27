@@ -1,5 +1,5 @@
 /** 原型 :1652-1660 dragBar 的 hook 化：mousedown → document mousemove → mouseup，卸载即清理。
-    KbPage 与聊天页工作区共用（第二个消费方出现才抽，行为一字不变）。 */
+    聊天页工作区与项目页目录树共用。 */
 export function bindDragBar(el: HTMLElement, onMove: (ev: MouseEvent) => void): () => void {
   let detachMove: (() => void) | null = null;
   const down = (e: MouseEvent) => {

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
 from test_chat_pending import _Scripted, _call_round  # 复用剧本 provider，不再抄第三份
-from test_chat_stream_api import _NoopKbManager, _pid, _stream
+from test_chat_stream_api import _pid, _stream
 from streaming_fakes import sse_frames
 
 from aitester.config import Settings
@@ -23,8 +23,7 @@ def _default_app(tmp_path: Path):
         model_config_path=tmp_path / "m.json",
         capability_config_path=tmp_path / "c.cap.json",
         projects_path=tmp_path / "p.json",
-        settings=Settings(_env_file=None, kb_bases_dir=str(tmp_path / "bases")),
-        kb_manager=_NoopKbManager(),
+        settings=Settings(_env_file=None),
     )
 
 
@@ -237,8 +236,8 @@ def test_delete_session_cascades_pending(tmp_path: Path) -> None:
     client.post("/api/chat/approve", json={"run_id": run_id, "call_id": "c1",
                                            "decision": "approve", "remember": False})
     _stream_resume(client, run_id)                 # 落全行：会话此刻才存在
-    second = _stream(client, {"message": "再写一个", "agent_id": "case_design",
-                              "project_id": pid, "session_id": sid, "perm_mode": "boundary"})
+    _stream(client, {"message": "再写一个", "agent_id": "case_design",
+                     "project_id": pid, "session_id": sid, "perm_mode": "boundary"})
     assert _pending(client, pid) != []
     assert client.delete(f"/api/chat/sessions/{sid}", params={"agent_id": "case_design", "project_id": pid}).status_code == 204
     assert _pending(client, pid) == []

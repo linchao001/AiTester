@@ -268,6 +268,26 @@ class ModelConfigService:
         self._config["default_uid"] = uid
         self._repo.save(self._config)
 
+    def model_credentials(self, uid: str = "") -> dict[str, Any]:
+        """取某个模型的接入三元组；uid 为空或未知则回落全局默认（读侧回落，不写回）。
+
+        与 build_provider 的区别：这里不校验可用性、不抛错，只供旁路设施（如记忆层的
+        LLM 抽取）复用已有 Key 与 base_url，配不齐时如实返回空串由调用方决定降级。
+        """
+        target = (uid or "").strip() or self._config["default_uid"]
+        pid, sep, mid = target.partition("/")
+        if not sep or not mid:
+            return {"api_key": "", "base_url": "", "model": ""}
+        for provider in self._config["providers"]:
+            if provider["id"] != pid:
+                continue
+            return {
+                "api_key": provider["api_key"],
+                "base_url": provider["base_url"],
+                "model": mid,
+            }
+        return {"api_key": "", "base_url": "", "model": ""}
+
     def build_provider(self, uid: str) -> LlmProvider:
         """按 uid 构建 provider：空 uid / 未配 Key / 已停用 → ProviderConfigError（400 可照做文案）。"""
         if not uid:

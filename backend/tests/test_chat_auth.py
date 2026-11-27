@@ -19,7 +19,6 @@ from aitester.agents.case_design.auth_rules import (
     plan_target,
     tool_ids_for,
 )
-from aitester.agents.case_design.gate import plan_items
 from aitester.authorization import (
     PERM_MODE_DETAIL,
     PERM_MODES,
@@ -95,8 +94,7 @@ def _gate_ctx(tmp_path: Path, perm_mode: str, remembered: set[str] | None = None
 
 def test_free_mode_never_asks(project: str) -> None:
     for tool, args in (("write", _file("D:/tmp/a.md")), ("edit", _file("D:/tmp/a.md")),
-                        ("pwsh", {"command": "del x"}), ("bash", {"command": "rm x"}),
-                        ("save_to_knowledge", {"title": "t", "content": "c"})):
+                        ("pwsh", {"command": "del x"}), ("bash", {"command": "rm x"})):
         assert needs_approval(tool, args, "free", project, set()) is False
     assert tool_ids_for("free") == ()
 
@@ -122,21 +120,14 @@ def test_boundary_shell_always_asks_even_with_cwd_inside(project: str) -> None:
                               "boundary", project, {f"{tool}|pytest"}) is False
 
 
-def test_boundary_kb_write_counts_as_in_bounds(project: str) -> None:
-    assert needs_approval("save_to_knowledge", {"title": "t", "content": "c"},
-                          "boundary", project, set()) is False
-
-
 def test_strict_asks_every_mutation_tool(project: str) -> None:
     for tool in tool_ids_for("strict"):
-        args = {"command": "ls"} if tool in ("pwsh", "bash") else (
-            {"title": "t", "content": "c"} if tool == "save_to_knowledge" else _file("a.md"))
+        args = {"command": "ls"} if tool in ("pwsh", "bash") else _file("a.md")
         assert needs_approval(tool, args, "strict", project, set()) is True
 
 
 def test_read_only_and_unknown_tools_never_ask(project: str) -> None:
-    for tool in ("read", "grep_search", "glob_search", "web_search", "knowledge_search",
-                 "prepare_kb_write", "not_a_real_tool"):
+    for tool in ("read", "grep_search", "glob_search", "web_search", "not_a_real_tool"):
         for mode in ("boundary", "strict"):
             assert needs_approval(tool, _file("D:/tmp/a.md"), mode, project, set()) is False
 
@@ -159,7 +150,7 @@ def test_relative_and_absolute_forms_agree(project: str) -> None:
 def test_perm_mode_validation_words() -> None:
     assert PERM_MODES == ("free", "boundary", "strict")
     assert validate_perm_mode("strict") == "strict"
-    assert validate_perm_mode("") == "free"                 # 缺省即自由权限（/kb 根本不发这字段）
+    assert validate_perm_mode("") == "free"                 # 缺省即自由权限（旧客户端不发这字段）
     with pytest.raises(PermModeError) as exc:
         validate_perm_mode("yolo")
     assert exc.value.detail == PERM_MODE_DETAIL
@@ -501,4 +492,4 @@ def test_wait_event_strict_keys_and_pending_finish(tmp_path: Path) -> None:
 def test_run_graph_shell_shape_unchanged(tmp_path: Path) -> None:
     out = run_graph(build_agent_graph, ScriptProvider([AIMessage(content="直答")]), [],
                     [HumanMessage(content="生成用例")])
-    assert set(out) == {"reply", "tool_traces", "drafts"}     # 壳形状一字不动
+    assert set(out) == {"reply", "tool_traces"}     # 壳形状一字不动

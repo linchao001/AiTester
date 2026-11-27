@@ -72,8 +72,6 @@ class ReactTranslator:
                 "result": str(msg.content),
                 "ok": str(getattr(msg, "status", "success")) != "error",
                 "call": self._calls.get(call_id, {}),
-                # 草案走 artifact 通道（模型不可见），只发给 UI 确认；判别由折流按 kind 做
-                "artifact": getattr(msg, "artifact", None),
             }))
         return out
 
@@ -113,17 +111,16 @@ def run_graph(
     tools: list[AiTooler],
     messages: list[BaseMessage],
 ) -> dict[str, Any]:
-    """一次性折返壳：把事件流折回 {reply, tool_traces, drafts}。
+    """一次性折返壳：把事件流折回 {reply, tool_traces}。
 
     `tool_traces` 每项 {tool, result, ok, round, detail}，消费方按严格取键使用，
     缺字段即 KeyError，不兜默认防假绿——一份实现，两种消费（流式与折返）。
     """
-    out: dict[str, Any] = {"reply": "", "tool_traces": [], "drafts": []}
+    out: dict[str, Any] = {"reply": "", "tool_traces": []}
     for event in stream_graph(build, provider, tools, messages):
         if event["type"] == "finish":
             out = {
                 "reply": event["reply"],
                 "tool_traces": event["tool_traces"],
-                "drafts": event["drafts"],
             }
     return out

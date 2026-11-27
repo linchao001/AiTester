@@ -80,23 +80,6 @@ def test_call_and_step_pair_up_with_increasing_rounds(tmp_path: Path) -> None:
     assert "result" not in steps[0]
 
 
-def test_draft_event_arrives_before_finish(tmp_path: Path) -> None:
-    from aitester.adapters.tools.kb_tools import PrepareKbWriteTool
-
-    (tmp_path / "_inbox").mkdir()
-    provider = _Scripted([
-        AIMessage(content="", tool_calls=[{"name": "prepare_kb_write", "args": {
-            "title": "N", "content": "# N", "bucket": "business/wiki", "summary": "新建"},
-            "id": "c1", "type": "tool_call"}]),
-        AIMessage(content="草案已生成，请点确认"),
-    ])
-    events = _collect(provider, [PrepareKbWriteTool(kb_root=tmp_path)],
-                      [HumanMessage(content="记一笔")])
-    kinds = [e["type"] for e in events]
-    assert "draft" in kinds
-    assert kinds.index("draft") < kinds.index("finish")
-    assert events[kinds.index("draft")]["draft"]["path"] == "business/wiki/n.md"
-
 
 def test_control_hit_stops_deltas_and_marks_finish_stopped(tmp_path: Path) -> None:
     control = RunControl()
@@ -120,7 +103,6 @@ def test_run_graph_is_a_fold_over_stream_events(tmp_path: Path) -> None:
     assert [t["tool"] for t in folded["tool_traces"]] == ["write"]
     # 宿主路径（双子图）的轨迹多一个 stage 归属键；其余键集逐字不变
     assert set(folded["tool_traces"][0]) == {"tool", "result", "ok", "round", "detail", "stage"}
-    assert folded["drafts"] == []
 
 
 class _CancelAfterToolCallChunk:

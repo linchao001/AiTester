@@ -42,11 +42,11 @@ export default function ProjectsPage() {
   }, []);
 
   useEffect(() => { void reload(); }, [reload]);
-  // 卸载时清 toast 定时器（同 KbPage 的收尾约定）
+  // 卸载时清 toast 定时器（页面收尾约定）
   useEffect(() => () => { window.clearTimeout(toastTimer.current); }, []);
 
   async function onRemove(p: Project) {
-    // 与 /kb 页同款原生确认（CDP 自动化会挂，人工点击无碍）
+    // 原生确认（CDP 自动化会挂，人工点击无碍）
     if (!window.confirm(
       `删除项目「${p.name}」？会连带删除 ${p.session_count} 条会话，删除后不可恢复。`
     )) return;
@@ -98,7 +98,6 @@ export default function ProjectsPage() {
                 <th>描述</th>
                 <th style={{ width: 190 }}>本地文件目录</th>
                 <th style={{ width: 200 }}>启用智能体</th>
-                <th style={{ width: 90 }}>知识库</th>
                 <th style={{ width: 60 }}>会话数</th>
                 <th style={{ width: 130 }}>操作</th>
               </tr>
@@ -118,8 +117,6 @@ export default function ProjectsPage() {
                   <td>{p.agents.map((a) => (
                     <span key={a} className="a-badge">{agentNames[a] || a}</span>
                   ))}</td>
-                  {/* 知识库列只显别名：真实知识库 id 与实体路径不外泄（脱敏裁定） */}
-                  <td><span className="p-kb">{p.kb}</span></td>
                   <td>{p.session_count}</td>
                   <td><div className="row-acts">
                     <button className="mini-btn" disabled={!formReady} onClick={() => setModal({ mode: "edit", project: p })}>编辑</button>
@@ -142,7 +139,7 @@ export default function ProjectsPage() {
       )}
       <p className="p-tip">
         提示：此处勾选的智能体即该项目启用的智能体（聊天页的「当前智能体」只列这里启用的那些）；
-        本地文件目录与知识库配置在项目创建后不可修改。
+        本地文件目录在项目创建后不可修改。
       </p>
       {toastMsg && <div className="toast show">{toastMsg}</div>}
     </div>

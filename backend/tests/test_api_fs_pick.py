@@ -16,29 +16,13 @@ from aitester.interaction import pick_dir
 from aitester.main import create_app
 
 
-# 与 test_api_projects.py 同款：本端点不碰 reme，注入假 manager 免起真实实例
-class _NoopKbManager:
-    def start(self):
-        pass
-
-    def close_all(self, timeout: float = 30.0):
-        pass
-
-    async def run_job(self, name, *, project_id="default", agent_id="console", **kwargs):
-        return None
-
-    def run_job_sync(self, name, *, project_id="default", agent_id="console", **kwargs):
-        return None
-
-
 @pytest.fixture()
 def client(tmp_path: Path) -> TestClient:
     app = create_app(
         model_config_path=tmp_path / "m.json",
         capability_config_path=tmp_path / "c.json",
         projects_path=tmp_path / "projects.json",
-        settings=Settings(_env_file=None, kb_bases_dir=str(tmp_path / "bases")),
-        kb_manager=_NoopKbManager(),
+        settings=Settings(_env_file=None),
     )
     return TestClient(app)
 

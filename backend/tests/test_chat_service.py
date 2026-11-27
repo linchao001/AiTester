@@ -189,42 +189,6 @@ def test_send_without_usable_default_raises_actionable_config_error(
     assert "设置 · 模型设置" in exc_info.value.detail
 
 
-def test_send_passes_drafts_through(tmp_path, project):
-    from types import SimpleNamespace
-    from langchain_core.messages import ToolMessage
-
-    svc_proj, pid, _ = project
-    # 与 PrepareKbWriteTool 的真实产出同形状：草案判别只看 artifact.kind，不与工具名耦合
-    draft = {
-        "kind": "save",
-        "op": "create", "title": "n", "content": "c", "bucket": "business/wiki",
-        "summary": "s", "path": "business/wiki/n.md", "abs_display": "P",
-        "base": None, "mtime": 0,
-    }
-
-    class _FakeGraph:
-        # run_graph 驱动翻到 graph.stream：假图改吐 custom turn + tools updates，
-        # 草案仍从 ToolMessage.artifact 走草案通道（按 artifact.kind 判别）。下面断言一字未动。
-        def stream(self, state, *, config=None, stream_mode=None):
-            yield ("custom", {"type": "turn", "round": 1, "text": "", "stopped": False,
-                              "tool_calls": [{"id": "c1", "name": "prepare_kb_write",
-                                              "args": {}}]})
-            yield ("updates", {"tools": {"messages": [
-                ToolMessage(content="Draft ready", tool_call_id="c1",
-                            name="prepare_kb_write", artifact=draft)]}})
-            yield ("custom", {"type": "turn", "round": 2, "text": "草案已生成",
-                              "stopped": False, "tool_calls": []})
-
-    from aitester.services.agent_runtime import AgentInstance
-    runtime = SimpleNamespace(build=lambda aid, sid, provider_override=None, cwd=".", **_: AgentInstance(
-        agent_id=aid, system_prompt="p", provider=MockProvider(), tools=[],
-        orchestration=react_orchestration(lambda provider, tools: _FakeGraph())))
-    service = ChatService(agent_runtime=runtime, projects=svc_proj)
-    out = service.send("kb-console", "记一笔", "case_design", pid)
-    assert out["drafts"] == [draft]
-    assert out["reply"] == "草案已生成"
-
-
 from types import SimpleNamespace
 
 from aitester.agents.case_design import CASE_DESIGN_ORCHESTRATION, react_orchestration
@@ -303,8 +267,8 @@ def test_send_with_temporary_key_stays_in_memory(tmp_path, project) -> None:
     loc = _locator(svc_proj)
     svc = _RecordingService(provider=MockProvider(), sessions=loc, projects=svc_proj)
     svc.agent_runtime = _sentinel_runtime()
-    result = svc.send("kb-console", "hi", "case_design", pid)  # 非 sess_ 形态：临时键
-    assert result["session_id"] == "kb-console"
+    result = svc.send("tmp-console", "hi", "case_design", pid)  # 非 sess_ 形态：临时键
+    assert result["session_id"] == "tmp-console"
     assert result["title"] == ""                          # 临时键不在索引里
     assert svc.seen_store[0] is None                      # 临时键不落盘
     assert loc.for_agent(pid, "case_design").list("case_design", pid) == []
@@ -318,15 +282,6 @@ def test_send_with_unknown_sess_id_raises(tmp_path, project) -> None:
     with pytest.raises(SessionStoreError) as exc_info:
         svc.send("sess_deadbeef", "hi", "case_design", pid)
     assert exc_info.value.detail == "会话不存在或已被删除"
-
-
-def test_platform_agent_never_uses_file_memory(tmp_path, project) -> None:
-    svc_proj, pid, _ = project
-    svc = _RecordingService(provider=MockProvider(), sessions=_locator(svc_proj),
-                            projects=svc_proj)
-    svc.agent_runtime = _sentinel_runtime()
-    svc.send("kb-console", "hi", "kb_assistant", pid)
-    assert svc.seen_store[0] is None                      # 平台智能体临时键同样不落盘
 
 
 def test_history_is_trimmed_to_last_history_max(tmp_path, project) -> None:
@@ -364,42 +319,6 @@ def test_history_is_trimmed_to_last_history_max(tmp_path, project) -> None:
     assert contents[-2] == "答44"
     assert contents[-1] == "新问题"
     assert len(open_session_store(root, "case_design").messages(sid)) == 92
-
-
-def test_kb_assistant_injects_no_history_by_default(tmp_path, project) -> None:
-    """知识库助手默认零历史注入：既往对话只落盘，需要时由 recall_session_history 按需召回。"""
-    svc_proj, pid, root = project
-    seen: list[list] = []
-
-    class _SpyProvider(ChunkedStreamMixin):
-        name = "spy"
-        model_ref = "spy/model"
-
-        def complete(self, messages):
-            return "[spy]"
-
-        def bind_tools(self, tools):
-            return self
-
-        def invoke_messages(self, messages):
-            seen.append(list(messages))
-            return AIMessage(content="[spy] 收到")
-
-    svc = ChatService(provider=_SpyProvider(), sessions=_locator(svc_proj),
-                      projects=svc_proj)
-    svc.agent_runtime = _sentinel_runtime()
-    store = open_session_store(root, "kb_assistant")
-    sid = store.new_id()
-    store.create(sid, "kb_assistant", pid, "标题")
-    for i in range(10):
-        store.append(sid, "user", f"问{i}")
-        store.append(sid, "assistant", f"答{i}")
-    svc.send(sid, "新问题", "kb_assistant", pid)
-    contents = [m.content for m in seen[0]]
-    # 默认不把历史注入 prompt：进模型的只有 [system] + [本轮 user]
-    assert contents == ["p", "新问题"]
-    # 既往对话仍全量落盘（原 20 + 本轮 user/assistant），供按需召回
-    assert len(store.messages(sid)) == 22
 
 
 def test_send_stores_failed_tool_step(tmp_path, project) -> None:
@@ -548,12 +467,3 @@ def test_send_rejects_project_mismatch(tmp_path, project) -> None:
     assert exc.value.detail == "会话不存在或已被删除"
 
 
-def test_platform_agent_requires_project(tmp_path, project) -> None:
-    svc, pid, _ = project
-    chat = ChatService(provider=MockProvider(), agent_runtime=_runtime(tmp_path),
-                       sessions=_locator(svc), projects=svc)
-    with pytest.raises(ProjectConfigError) as exc:
-        chat.send("kb-console", "记一笔", "kb_assistant", "")
-    assert "请先选择项目" in str(exc.value)
-    result = chat.send("kb-console", "记一笔", "kb_assistant", pid)
-    assert result["session_id"] == "kb-console"

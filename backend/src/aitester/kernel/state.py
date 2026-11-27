@@ -33,7 +33,7 @@ class ReactOutput(TypedDict, total=False):
     """react 子图的输出端口。
 
     `messages` 必须保留在输出端口里：langgraph 在 `subgraphs=True` 时按输出 schema 过滤
-    节点更新，剔掉它会把 tool 更新整段过滤成 None（step/draft 全部丢失）。子图在退出节点
+    节点更新，剔掉它会把 tool 更新整段过滤成 None（step 全部丢失）。子图在退出节点
     里删除全部私有消息，所以最终合并回父图的 `messages` 是空列表，不会泄漏。
     """
 

@@ -2,7 +2,7 @@
 
 根 = 项目 `dir` 的 expanduser()+resolve() 结果——与 `chat.send` 的 `cwd` 同一消费入口
 （第 2 片的 `~` 教训：校验放行的每一种形态，消费侧必须同样处理）。
-刻意不做 POST（无「新建文件」UI 消费方）与 search/scan（工作区不是知识库）。
+刻意不做 POST（无「新建文件」UI 消费方）与 search/scan（工作区不是检索库）。
 """
 
 from __future__ import annotations
@@ -18,11 +18,10 @@ from aitester.interaction.browse_common import (
     BrowseWriteBody,
     is_text_file,
     listing,
+    mtime_ms,
     rel_of,
     resolve_within,
-    stat_item,
 )
-from aitester.kb.paths import mtime_ms
 from aitester.services.model_config import ConfigNotFoundError
 from aitester.services.project_config import ProjectService
 
@@ -74,7 +73,7 @@ def project_file(request: Request, project_id: str, path: str = "") -> Any:
         return JSONResponse(status_code=415, content={"detail": "暂不支持预览该文件类型", "editable": False})
     st = target.stat()
     if st.st_size > MAX_TEXT:
-        # 工作区没有只读视图，文案不能照抄 KB 的「只读不加载」
+        # 工作区没有只读视图，文案不能照抄检索库的「只读不加载」
         return JSONResponse(status_code=413, content={"detail": "文件超过 2MB，无法打开", "editable": False})
     return {
         "rel": rel_of(root, target), "name": target.name, "ext": target.suffix.lower(),

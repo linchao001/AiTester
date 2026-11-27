@@ -26,7 +26,7 @@ def test_new_id_matches_form_and_is_unique(tmp_path) -> None:
 
 def test_is_session_id_rejects_other_forms() -> None:
     assert is_session_id("sess_0a1b2c3d") is True
-    for bad in ("sess_0A1B2C3D", "sess_0a1b2c", "kb-console", "default", "", "proj_7e29a494"):
+    for bad in ("sess_0A1B2C3D", "sess_0a1b2c", "tmp-console", "default", "", "proj_7e29a494"):
         assert is_session_id(bad) is False, bad
 
 
@@ -364,7 +364,7 @@ def test_list_filters_by_both_agent_and_project(tmp_path) -> None:
     other_agent = store.new_id()
     other_project = store.new_id()
     store.create(mine, "case_design", PROJECT, "我的")
-    store.create(other_agent, "kb_assistant", PROJECT, "别的智能体")
+    store.create(other_agent, "case_design", "proj_33333333", "别的项目同类智能体")
     store.create(other_project, "case_design", "proj_22222222", "别的项目")
     assert [s.id for s in store.list("case_design", PROJECT)] == [mine]
     assert store.get(mine).project_id == PROJECT

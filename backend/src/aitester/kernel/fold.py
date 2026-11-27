@@ -1,8 +1,8 @@
-"""L2 折流内核：把「编排层翻译出来的信号」折成 L1 的六词事件流。
+"""L2 折流内核：把「编排层翻译出来的信号」折成 L1 的事件流。
 
 分工是死的：translator 只负责把某个图框架的分片翻译成信号（认识节点名、认识 chunk 类型），
-这里只负责信号的合并语义（轮次、回复覆盖、轨迹累积、草案识别）——两套图（自定义 react /
-create_agent）的差异全部止步于 translator，折流骨架只有一份。
+这里只负责信号的合并语义（轮次、回复覆盖、轨迹累积）——两套图的差异全部止步于 translator，
+折流骨架只有一份。
 
 **取消不在这里做**：分片之间做取消检查会丢掉「已生成正文但尚未下发 turn」的那一段，
 把带部分正文的正常收尾打成空回复。取消由 translator 自己判定并返回 `("stopped", {})`。
@@ -17,10 +17,8 @@ from aitester.kernel.events import (
     ask_event,
     call_event,
     delta_event,
-    draft_event,
     finish_event,
     is_ask,
-    is_draft,
     step_event,
     trace_of,
     wait_event,
@@ -39,7 +37,6 @@ class FoldState:
     stopped: bool = False
     pending: bool = False
     tool_traces: list[dict[str, Any]] = field(default_factory=list)
-    drafts: list[dict[str, Any]] = field(default_factory=list)
     # 最后一条带 stage 的事件所属子图：终帧归到「最后干活的子图」
     stage: str = ""
     # 调用 id → 它在第几轮被声明。同一批里多条 ToolMessage 必须共享这一轮的 round，
@@ -86,10 +83,6 @@ class FoldState:
             self.tool_traces.append(trace)
             event = step_event(trace, stage)
             yield event
-            artifact = payload.get("artifact")
-            if is_draft(artifact):
-                self.drafts.append(artifact)
-                yield draft_event(artifact, stage)
         elif kind == "interrupts":
             # 挂起载荷有两种形状：问答卡带 `kind`，授权卡是六键。判别只看载荷自身，
             # 折流不认识哪条链路发的——同一条 interrupt 通道能承载两类人类输入。
@@ -104,14 +97,14 @@ class FoldState:
             raise ValueError(f"未知的折流信号：{kind}")
 
     def finish(self) -> dict[str, Any]:
-        return finish_event(self.reply, self.tool_traces, self.drafts,
+        return finish_event(self.reply, self.tool_traces,
                             self.stopped, self.pending, self.stage)
 
 
 def fold(signals: Iterable[Signal]) -> dict[str, Any]:
-    """一次性折返壳：把信号流折回 {reply, tool_traces, drafts}（历史入口与单测的形状）。"""
+    """一次性折返壳：把信号流折回 {reply, tool_traces}（历史入口与单测的形状）。"""
     state = FoldState()
     for signal in signals:
         for _ in state.feed(signal):
             pass
-    return {"reply": state.reply, "tool_traces": state.tool_traces, "drafts": state.drafts}
+    return {"reply": state.reply, "tool_traces": state.tool_traces}

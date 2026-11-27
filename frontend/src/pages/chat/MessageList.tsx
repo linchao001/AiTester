@@ -4,7 +4,7 @@ import { isWaiting, liveText, type PendingCall, type StreamingState } from "./st
 import { fmtTime } from "./utils";
 import AuthCard from "./AuthCard";
 import AskCard from "./AskCard";
-import { mdRender } from "../kb/utils";
+import { mdRender } from "./preview";
 
 // 原型 :1316-1319 同形：label 显示在 chip 上、prompt 填进输入框
 const WELCOME_CHIPS = [

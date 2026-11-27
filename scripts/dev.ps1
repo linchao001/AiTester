@@ -8,10 +8,14 @@
     端口上若残留本项目上一次启动的服务进程，会先结束其进程树再启动；
     被非本项目进程占用时不自动结束（避免误杀第三方程序），此时用 -FrontendPort 换端口：
       powershell ... -File scripts\dev.ps1 -FrontendPort 5175
+    环境搭建阶段可顺带预取记忆层本地精排模型（约 450MB，仅首次下载）；
+    它也由 MEMORY_LOCAL_RERANK_ENABLED=1 自动触发：
+      powershell ... -File scripts\dev.ps1 -FetchModels
 #>
 
 param(
-    [int]$FrontendPort = 5173
+    [int]$FrontendPort = 5173,
+    [switch]$FetchModels
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,6 +51,10 @@ function Refresh-Path {
 
 function Test-Cmd([string]$Name) {
     return [bool](Get-Command $Name -ErrorAction SilentlyContinue)
+}
+
+function Test-Truthy([string]$Value) {
+    return @('1', 'true', 'yes', 'on') -contains (("$Value").Trim().ToLower())
 }
 
 function Ensure-Uv {
@@ -266,6 +274,25 @@ try {
     if ($LASTEXITCODE -ne 0) { Write-Host '[FAIL] uv sync 失败' -ForegroundColor Red; exit 1 }
 } finally {
     Pop-Location
+}
+
+# 记忆层本地精排模型：hy-memory 的 MEMORY_LOCAL_RERANK_ENABLED 开启时必须在 client 初始化前就位
+# （加载失败即 fail-closed）。默认不下载——精排默认关，450MB 不该成为所有人的首装成本。
+if ($FetchModels -or (Test-Truthy $env:MEMORY_LOCAL_RERANK_ENABLED)) {
+    Write-Host '[..] 预取本地精排模型 nreimers/mmarco-mMiniLMv2-L6-H384-v1（约 450MB，首次才下载）...' -ForegroundColor Yellow
+    Push-Location $backendDir
+    try {
+        & uv run python -c 'from huggingface_hub import snapshot_download; print(snapshot_download("nreimers/mmarco-mMiniLMv2-L6-H384-v1"))'
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host '[WARN] 模型预取失败：离线环境请手动放置，并把 MEMORY_LOCAL_RERANK_MODEL 设为该本地目录' -ForegroundColor Yellow
+        } else {
+            Write-Host '[OK] 精排模型已就绪（Hugging Face 缓存）' -ForegroundColor Green
+        }
+    } finally {
+        Pop-Location
+    }
+} else {
+    Write-Host '[OK] 跳过精排模型预取（未开 MEMORY_LOCAL_RERANK_ENABLED；需要时加 -FetchModels）' -ForegroundColor Green
 }
 if (-not (Test-Path (Join-Path $frontendDir 'node_modules'))) {
     Push-Location $frontendDir

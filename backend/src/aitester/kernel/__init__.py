@@ -1,11 +1,11 @@
 """智能体内核：契约（L1 词表）与可执行原语（L2 编排/折流/闸门/拓扑/宿主）。
 
 分层与依赖方向是单向的：**内核不依赖任何智能体**，智能体只取用内核。
-所以这里不出现具体工具名、权限档位、知识库草案种类等业务词汇——
-领域判据（什么算危险操作、哪种 artifact 是草案）留在各自的 `agents/<id>/` 里，以内联注入。
+所以这里不出现具体工具名、权限档位等业务词汇——
+领域判据（什么算危险操作）留在各自的 `agents/<id>/` 里，以内联注入。
 
 四组东西：
-- 事件词表：`DELTA`/`CALL`/`WAIT`/`STEP`/`DRAFT`/`FINISH` 与键集构造器；
+- 事件词表：`DELTA`/`CALL`/`WAIT`/`STEP`/`FINISH` 与键集构造器；
 - 运行时原语：取消位、检查点、字段摘要、config 取值口；
 - 折流与编排：`FoldState`（信号 → 事件）+ `Orchestration`（跑图 → 信号）；
 - 两份拓扑：`build_react_graph`（agent↔tools 循环）与 `build_stage_graph`（多子图宿主）。
@@ -17,8 +17,6 @@ from aitester.kernel.events import (
     CALL,
     DELTA,
     DISK_STEP_KEYS,
-    DRAFT,
-    DRAFT_KINDS,
     FINISH,
     FINISH_KEYS,
     STEP,
@@ -29,10 +27,8 @@ from aitester.kernel.events import (
     ask_event,
     call_event,
     delta_event,
-    draft_event,
     finish_event,
     is_ask,
-    is_draft,
     public_steps,
     step_event,
     steps_for_disk,
@@ -108,8 +104,6 @@ __all__ = [
     "DETAIL_MAX",
     "ContextPolicy",
     "DISK_STEP_KEYS",
-    "DRAFT",
-    "DRAFT_KINDS",
     "FINISH",
     "FINISH_KEYS",
     "FoldState",
@@ -147,7 +141,6 @@ __all__ = [
     "decision_from",
     "delta_event",
     "detail_of",
-    "draft_event",
     "drop_thread",
     "finish_event",
     "fold",
@@ -156,7 +149,6 @@ __all__ = [
     "hint_planner",
     "hosts_stages",
     "is_ask",
-    "is_draft",
     "make_gate_node",
     "new_thread_id",
     "public_steps",

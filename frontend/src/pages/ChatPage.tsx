@@ -39,7 +39,7 @@ export default function ChatPage({ health, healthError, onOpenSettings, onRetryH
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);            // 与 KbPage 同款同步重入锁（不依赖重渲染时序）
+  const busyRef = useRef(false);            // 同步重入锁（不依赖重渲染时序）
   const [live, setLive] = useState<StreamingState | null>(null);
   const liveRef = useRef<StreamingState | null>(null);   // 终态折叠要同步读到最后一帧
   const [stopRequested, setStopRequested] = useState(false);
@@ -434,7 +434,7 @@ export default function ChatPage({ health, healthError, onOpenSettings, onRetryH
     toast(m === "free" ? "已切换为「自由权限」：操作无需你授权，自动执行" : "已切换权限模式");
   }, [permMode, toast]);
 
-  // 卸载清定时器（KbPage/ProjectsPage 同款收尾约定）并断流
+  // 卸载清定时器并断流
   useEffect(() => () => {
     window.clearTimeout(toastTimer.current);
     abortRef.current?.abort();   // 离开页面即断流：后端收 GeneratorExit，落截断行并标 stopped

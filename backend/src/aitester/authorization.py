@@ -28,7 +28,7 @@ class PermModeError(ValueError):
 
 
 def validate_perm_mode(perm_mode: str) -> str:
-    """空串按默认档：`/kb` 与旧客户端根本不发这个字段（裁定 9）。"""
+    """空串按默认档：旧客户端根本不发这个字段（裁定 9）。"""
     mode = (perm_mode or DEFAULT_PERM_MODE).strip()
     if mode not in PERM_MODES:
         raise PermModeError(PERM_MODE_DETAIL)

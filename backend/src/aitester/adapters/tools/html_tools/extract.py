@@ -21,6 +21,7 @@ import html as _html
 import re
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
+from pathlib import Path
 
 __all__ = [
     "Coverage",

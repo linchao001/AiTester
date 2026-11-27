@@ -5,8 +5,10 @@ from pathlib import Path
 from fastapi import FastAPI
 
 from aitester.adapters.tools import FileObservationStore
-from aitester.config import Settings, get_settings
-from aitester.interaction.kb_browse import router as kb_browse_router
+from aitester.config import Settings, app_data_dir, get_settings
+from aitester.interaction.deploy import router as deploy_router
+from aitester.interaction.devices import router as devices_router
+from aitester.interaction.memory import router as memory_router
 from aitester.interaction.pick_dir import router as pick_dir_router
 from aitester.interaction.project_browse import router as project_browse_router
 from aitester.interaction.projects import router as projects_router
@@ -14,16 +16,18 @@ from aitester.interaction.router import router
 from aitester.interaction.sessions import router as sessions_router
 from aitester.services import CapabilityConfigService, ChatService
 from aitester.services.agent_runtime import AgentRuntime
-from aitester.kb import KbManager
+from aitester.memory.service import MemoryService
 from aitester.services.checkpoint_registry import ProjectCheckpoints
+from aitester.services.device_config import DeviceService
+from aitester.services.device_probe import SshDeviceProbe
+from aitester.services.deploy import DeployService
+from aitester.services.memory_config import MemoryConfigService
 from aitester.services.model_config import ModelConfigService
 from aitester.services.pending import PendingRegistry
 from aitester.services.project_config import ProjectService, dir_exists
 from aitester.services.run_registry import RunRegistry
 from aitester.services.session_locator import SessionLocator
 from aitester.storage import FileJsonConfigRepository
-
-APP_DATA_DIR = Path.home() / ".AiTester"
 
 logger = logging.getLogger(__name__)
 
@@ -98,58 +102,69 @@ def create_app(
     model_config_path: Path | None = None,
     capability_config_path: Path | None = None,
     projects_path: Path | None = None,
+    devices_path: Path | None = None,
+    deploy_dir: Path | None = None,
+    memory_config_path: Path | None = None,
     settings: Settings | None = None,
-    kb_manager=None,
 ) -> FastAPI:
     s = settings or get_settings()
+    root = app_data_dir()      # 现取：测试改 config.APP_DATA_DIR 即可整体改道
     model_config = ModelConfigService(
-        FileJsonConfigRepository(
-            model_config_path or APP_DATA_DIR / "model_config.json"
-        ),
+        FileJsonConfigRepository(model_config_path or root / "model_config.json"),
         s,
     )
     capability_config = CapabilityConfigService(
         FileJsonConfigRepository(
-            capability_config_path or APP_DATA_DIR / "capability_config.json"
+            capability_config_path or root / "capability_config.json"
         ),
         model_config,
     )
     project_config = ProjectService(
-        FileJsonConfigRepository(projects_path or APP_DATA_DIR / "projects.json")
+        FileJsonConfigRepository(projects_path or root / "projects.json")
     )
-
-    def _project_dir(pid: str) -> str:
-        return project_config.get(pid)["dir"]
-
-    kb = (
-        kb_manager
-        if kb_manager is not None
-        else KbManager(
-            settings=s,
-            project_dir_resolver=_project_dir,
-        )
+    # 设备台账落 ~/.AiTester/devices.json；在线状态是读侧现探测，不落盘
+    device_config = DeviceService(
+        FileJsonConfigRepository(devices_path or root / "devices.json")
     )
+    # 部署记录持久化：records.json + logs/<task_id>.log；任务线程本身仍在内存
+    deploy_service = DeployService(
+        device_config, deploy_dir=deploy_dir or root / "deploy"
+    )
+    # 记忆层配置：落 ~/.AiTester/memory_config.json；记忆库本身落 ~/.AiTester/mem
+    memory_config = MemoryConfigService(
+        FileJsonConfigRepository(
+            memory_config_path or root / "memory_config.json"
+        ),
+        model_config,
+        s,
+    )
+    memory_service = MemoryService(memory_config, s, model_config)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        kb.start()
+        # 记忆层：后台线程预热（构造即预热 writer/reader，不能阻塞启动）
+        memory_service.warm()
         try:
             _recover_unfinished_runs(
                 checkpoints, project_config, application.state.chat_service)
             yield
         finally:
+            memory_service.shutdown()
             checkpoints.close_all()
-            kb.close_all()
 
     application = FastAPI(title="AiTester backend", lifespan=lifespan)
-    application.state.kb_manager = kb
     application.state.settings = s
     application.state.model_config = model_config
     application.state.capability_config = capability_config
     application.state.project_config = project_config
+    application.state.device_config = device_config
+    application.state.device_probe = SshDeviceProbe(timeout=s.device_probe_timeout)
+    application.state.deploy_service = deploy_service
+    application.state.memory_config = memory_config
+    application.state.memory = memory_service
     application.state.file_observations = FileObservationStore()
     application.state.agent_runtime = AgentRuntime(
-        capability_config, model_config, application.state.file_observations, kb=kb
+        capability_config, model_config, application.state.file_observations
     )
     sessions = SessionLocator(project_config)
     application.state.sessions = sessions
@@ -166,11 +181,14 @@ def create_app(
         projects=project_config,
         pending=application.state.pending_registry,
         checkpoints=checkpoints,
+        memory=memory_service,
     )
     application.include_router(router)
     application.include_router(pick_dir_router)
-    application.include_router(kb_browse_router)
+    application.include_router(memory_router)
     application.include_router(projects_router)
+    application.include_router(devices_router)
+    application.include_router(deploy_router)
     application.include_router(project_browse_router)
     application.include_router(sessions_router)
     return application

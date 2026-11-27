@@ -1,7 +1,6 @@
 """项目注册表：JSON 落盘为唯一真相，校验与不可改裁定集中在服务层。
 
-知识库字段只存别名（默认 `kb`），真实 reme 知识库 id 与实体根路径由 `services/kb/aliases`
-解析且永不出现在返回值里（脱敏裁定）。本地文件目录创建时校验绝对路径形态、危险根闭集
+本地文件目录创建时校验绝对路径形态、危险根闭集
 与存在性（2026-10-03 裁定：目录不存在即拦截创建），存在性复用只读探测 `dir_exists`——
 只 stat、绝不 mkdir，dir 冻结后编辑期不再重复校验。
 读侧同一只 `dir_exists` 回答「还在不在」（目录可在创建后被删），它绝不 mkdir，
@@ -17,8 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from aitester.agents import AGENT_CATALOG, PLATFORM_AGENT_CATALOG
-from aitester.kb.aliases import PROJECT_KB_DEFAULT, is_registered, registered_aliases
+from aitester.agents import AGENT_CATALOG
 from aitester.services.model_config import ConfigNotFoundError
 from aitester.storage import JsonConfigRepository
 
@@ -28,7 +26,6 @@ ID_RE = re.compile(r"^proj_[0-9a-f]{8}$")
 NAME_MAX = 30
 DESC_MAX = 200
 DIR_MAX = 500
-PLATFORM_AGENT_IDS = frozenset(spec.id for spec in PLATFORM_AGENT_CATALOG)
 
 
 class ProjectConfigError(RuntimeError):
@@ -40,7 +37,7 @@ class ProjectConfigError(RuntimeError):
 
 
 def visible_agent_ids() -> list[str]:
-    """项目可启用的智能体：只取可见目录，平台内置智能体（如 kb_assistant）不在其中。"""
+    """项目可启用的智能体：只取可见目录。"""
     return [spec.id for spec in AGENT_CATALOG]
 
 
@@ -156,7 +153,7 @@ def _validate_dir(dir_: str) -> str:
     return clean
 
 
-def _validate(*, name: str, desc: str, agents: list[str], kb: str) -> dict[str, Any]:
+def _validate(*, name: str, desc: str, agents: list[str]) -> dict[str, Any]:
     clean_name = (name or "").strip()
     if not clean_name:
         raise ProjectConfigError("请填写项目名称")
@@ -172,19 +169,10 @@ def _validate(*, name: str, desc: str, agents: list[str], kb: str) -> dict[str, 
     if not unique:
         raise ProjectConfigError("请至少选择一个智能体")
     allowed = visible_agent_ids()
-    # 平台内置智能体先判：它们不在可见目录，但错误要说清「是内置的」而非笼统「未知」
-    platform = [a for a in unique if a in PLATFORM_AGENT_IDS]
-    if platform:
-        raise ProjectConfigError(f"智能体「{'、'.join(platform)}」是平台内置智能体，不可启用")
     unknown = [a for a in unique if a not in allowed]
     if unknown:
         raise ProjectConfigError(f"未知智能体「{'、'.join(unknown)}」，请选择要启用的智能体")
-    clean_kb = (kb or "").strip()
-    if not is_registered(clean_kb):
-        raise ProjectConfigError(
-            f"未知知识库「{clean_kb or '（空）'}」，可选值：{'、'.join(registered_aliases())}"
-        )
-    return {"name": clean_name, "desc": clean_desc, "agents": unique, "kb": clean_kb}
+    return {"name": clean_name, "desc": clean_desc, "agents": unique}
 
 
 def _default_config() -> dict[str, Any]:
@@ -201,9 +189,6 @@ def _normalized(config: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     for item in raw:
         if not isinstance(item, dict):
             continue
-        kb = str(item.get("kb") or "")
-        if not is_registered(kb):
-            kb = PROJECT_KB_DEFAULT
         pid = str(item.get("id") or "")
         if not ID_RE.match(pid) or any(p["id"] == pid for p in projects):
             pid = _new_id(projects)
@@ -217,7 +202,6 @@ def _normalized(config: dict[str, Any]) -> tuple[dict[str, Any], bool]:
             "desc": str(item.get("desc") or "").strip()[:DESC_MAX],
             "dir": _clean_dir(str(item.get("dir") or ""))[:DIR_MAX],
             "agents": agents,
-            "kb": kb,
         })
     normalized = {"version": 1, "projects": projects}
     return normalized, normalized != config
@@ -263,10 +247,9 @@ class ProjectService:
         desc: str,
         dir_: str,
         agents: list[str],
-        kb: str = PROJECT_KB_DEFAULT,
     ) -> dict[str, Any]:
-        # 校验顺序照数据模型从前往后：名称/描述 → 智能体 → 知识库别名 → 目录形态 → 同名唯一
-        clean = _validate(name=name, desc=desc, agents=agents, kb=kb)
+        # 校验顺序照数据模型从前往后：名称/描述 → 智能体 → 目录形态 → 同名唯一
+        clean = _validate(name=name, desc=desc, agents=agents)
         clean_dir = _validate_dir(dir_)
         self._ensure_name_free(clean["name"], None)
         record = {"id": _new_id(self._config["projects"]), **clean, "dir": clean_dir}
@@ -282,16 +265,13 @@ class ProjectService:
         desc: str,
         agents: list[str],
         dir_: str | None = None,
-        kb: str | None = None,
     ) -> dict[str, Any]:
         stored = self._find(project_id)
         # 不可改字段：传相同值放行（前端整体提交会带上原值），传不同值拒绝
         if dir_ is not None and _clean_dir(dir_) != stored["dir"]:
             raise ProjectConfigError("本地文件目录创建后不可修改")
-        if kb is not None and (kb or "").strip() != stored["kb"]:
-            raise ProjectConfigError("知识库配置创建后不可修改")
-        # dir/kb 已冻结，编辑时不再重复校验其形态（读侧自愈过的坏 dir 也不该把项目锁死）
-        clean = _validate(name=name, desc=desc, agents=agents, kb=stored["kb"])
+        # dir 已冻结，编辑时不再重复校验其形态（读侧自愈过的坏 dir 也不该把项目锁死）
+        clean = _validate(name=name, desc=desc, agents=agents)
         self._ensure_name_free(clean["name"], project_id)
         stored.update(clean)
         self._repo.save(self._config)

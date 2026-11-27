@@ -4,7 +4,7 @@
 裁决、改写），批次化的工具调用由本文件自己编排。一轮澄清往往扫不干净，所以改写之后
 还会把本轮结论并进结构化清单再扫一轮，直到扫不出阻塞级模糊点（或到轮次上限）：
 
-    probe → gate → tools → keywords → gate → tools → recall → structure → gaps
+    probe → gate → tools → keywords → structure → gaps
           → gate → tools → triage →（有未决问题）ask → compose
           →（还有阻塞级问题且未到上限）iterate（结论并进清单）→ gaps
           →（收敛或封顶）write_plan → gate → tools → report → END
@@ -13,20 +13,18 @@
   读出原文，并算好交付路径 `.AiTester/design/<需求文档名>/澄清后需求prd.md`；顺手把配图
   OCR 与 HTML 原型读成材料，并把原型材料整理成一份**一次性的原型摘要**——后面几个节点读
   摘要，不重复把原文塞进提示词；
-- keywords：模型从原文提取业务关键词（最多 5 个）；只在第一轮跑；
-- recall：按关键词逐个检索知识库，并把召回块收进 `recall` 状态——后面几个节点都读它，
-  不是随手算一遍就丢；只在第一轮跑，后续轮沿用这份召回；
+- keywords：模型从原文提取业务关键词（最多 5 个），供结构化与改写引用；只在第一轮跑；
 - structure：需求要素结构化拆解，产出结构化需求清单（类型 / 内容 / 原文依据）；只在第一轮跑；
 - gaps：拿清单做多维度的模糊点全域扫描（第二轮起扫的是并入历轮结论的清单），
   产出分级分类的模糊点列表：
   维度（角色权限 / 状态流转 / 数据口径 / 边界与异常 / 交互流程 / 依赖与集成 / 非功能 / 其他）、
   级别（阻塞 / 影响 / 参考），每条自带一个可直接写进正文的默认结论；
-- lookup：拿阻塞与影响两级的问题再检索一次知识库，先让知识自己回答；
-- triage：知识库裁决得了的给出结论，裁决不了的留给用户；参考级不问人，直接按默认结论写；
+- triage：原文与材料里能自行裁决的给出结论，裁决不了的留给用户；参考级不问人，直接按默
+  认结论写；
 - ask：只把真正做不了主的问题挂成问答卡（`kind="ask"`），用户不答就按默认结论写；
 - compose：以本轮底稿为底稿，把结论写进去，产出一份完整需求文档（只输出正文）；
 - iterate：底稿换成这一轮的产物，把本轮结论并进结构化清单，再澄清一轮；不重挑关键词、
-  不重查知识库、不重拆清单；只清本轮临时键，历轮结论与问过的问题留着；
+  不重拆清单；只清本轮临时键，历轮结论与问过的问题留着；
 - write_plan / report：收敛后经授权闸门落一次盘，并在回复末尾说明写在哪儿。
 
 与通用对话子图的两点差别：不包装 react（拓扑是本文件自己拼的，模型不决定读哪个文件）；
@@ -98,17 +96,17 @@ CLARIFY_CUES = (
     "把需求问",
 )
 
-# 澄清规程：四个判断点（关键词/模糊点/裁决/改写）共用一份入参规程。
+# 澄清规程：五个判断点（关键词/结构化/模糊点/裁决/改写）共用一份入参规程。
 # 只写可执行的行为约束，不引入新的输出格式——各节点的 JSON 形状写在各自的任务里。
 CLARIFY_SYSTEM = """\
 [本轮职责：需求澄清]
 在开始测试设计之前，把需求改写到可执行的程度，本次只做这件事。
 
 - 原文是唯一底稿：需求文档里已经写明的范围、规则、字段与流程原样保留，不新增也不删减。
-- 先查后问：业务关键词、场景规则与数据口径先查项目文件与知识库；能查到的事实直接给结论，
+- 先查后问：业务关键词、场景规则与数据口径先查项目文件与需求原文；能查到的事实直接给结论，
   不拿它去问用户。
-- 只问做不了主的：知识库也裁决不了的业务取舍才列给用户；每个问题都给出可直接采纳的默认
-  结论，用户不答就按默认结论写进正文。
+- 只问做不了主的：原文与项目文件也裁决不了的业务取舍才列给用户；每个问题都给出可直接采
+  纳的默认结论，用户不答就按默认结论写进正文。
 - 只出口一份正文：最终交付是澄清后的完整需求文档，不含提问过程、分析过程与建议清单；
   确实无法确定的条目在正文里标注「（待确认）」。
 - 配图与原型只是补充材料：配图 OCR 只补全正文写到的细节，与正文冲突以正文为准；
@@ -127,12 +125,9 @@ _PRD_TOKEN = re.compile(r"""[^\s"'`，。；：、）】]+\.md""")
 _MAX_KEYWORDS = 5
 # 一轮扫不干净时拿新稿再扫一轮；轮次上限同时是「不收敛」的兜底开关。
 _MAX_ROUNDS = 3
-# 模糊点是全域扫描的产物，清单本身可以长；但真正花检索预算的只有阻塞与影响两级。
+# 模糊点是全域扫描的产物，清单本身可以长；真正会问人的只有阻塞与影响两级。
 _MAX_GAPS = 8
-_MAX_LOOKUP = 5
 _MAX_PRD_CHARS = 40000
-_MAX_KNOWLEDGE_CHARS = 12000
-_MAX_TOOL_CHARS = 2000
 # 摘要按固定五节展开：模型只往这些桶里放东西，下游也按同一顺序读。
 _SUMMARY_SECTIONS = (
     ("界面与区块", "screens"),
@@ -174,16 +169,13 @@ class ClarifyState(TypedDict, total=False):
     prototype_summary: str # 原型材料的一次性摘要：下游读它，不再反复把原文塞进提示词
     out_path: str          # 交付路径（相对工作空间，写进 write 调用）
     round: int             # 当前澄清轮次（1 起）：轮次上限与问答卡 id 都按它算
-    phase: str             # read / recall / lookup / write：决定 gate 之后去哪
+    phase: str             # read / gaps / write：决定 gate 之后去哪
     keywords: list[str]
-    recall: str            # 关键词召回的知识块（第一轮落定，后续轮沿用，只读）
-    recall_calls: dict[str, str]     # knowledge_search 的 call_id → 关键词
     structured: list[dict[str, str]] # 结构化需求清单：{id, type, title, detail, source}；
                                      # 第二轮起 detail 末尾挂着历轮澄清结论
     gaps: list[dict[str, str]]       # {id, element, category, level, question, default}
-    lookup_calls: dict[str, str]     # knowledge_search 的 call_id → 问题 id
-    resolved: list[dict[str, str]]   # {id, answer}：知识库裁决出来的结论
-    open_ids: list[str]              # 知识库裁决不了、需要用户拍板的问题 id
+    resolved: list[dict[str, str]]   # {id, answer}：自行裁决出来的结论
+    open_ids: list[str]              # 裁决不了、需要用户拍板的问题 id
     answers: dict[str, str]          # 用户作答（缺答已用 default 补齐）
     decisions: list[dict[str, str]]  # 历轮已澄清结论：{round, category, element, conclusion}
     seen: list[str]                  # 历轮问过的问题（字面兜底去重）
@@ -325,35 +317,6 @@ def _ask_model(provider: LlmProvider, task: str, what: str,
     return _json_object(_text_of(reply), what)
 
 
-def _results(messages: list[BaseMessage], calls: dict[str, str]) -> list[tuple[str, str]]:
-    """按 call_id 把本批工具结果取回来：键是计划时登记的关键词/问题 id。"""
-    found: list[tuple[str, str]] = []
-    for msg in messages:
-        if isinstance(msg, ToolMessage):
-            key = calls.get(str(msg.tool_call_id))
-            if key is not None:
-                found.append((key, _text_of(msg)))
-    return found
-
-
-def _knowledge(items: list[tuple[str, str]]) -> str:
-    """知识块：逐条截断再拼，整体也有上限——召回结果不是越多越好。"""
-    blocks: list[str] = []
-    total = 0
-    for key, text in items:
-        body = text.strip()
-        if not body:
-            continue
-        if len(body) > _MAX_TOOL_CHARS:
-            body = body[:_MAX_TOOL_CHARS] + "…"
-        block = f"### {key}\n{body}"
-        if total + len(block) > _MAX_KNOWLEDGE_CHARS:
-            break
-        blocks.append(block)
-        total += len(block)
-    return "\n\n".join(blocks)
-
-
 def _write_result(messages: list[BaseMessage], call_id: str) -> tuple[bool, str] | None:
     if not call_id:
         return None
@@ -470,27 +433,27 @@ def _summarize_prototypes(provider: LlmProvider, materials: str,
 def _keywords_prompt(base_text: str, materials: str = "") -> str:
     return (
         "下面是本轮需求底稿。请提取这条需求涉及的业务关键词（功能名、业务对象、角色、场景），"
-        f"用于去知识库检索业务规则。最多 {_MAX_KEYWORDS} 个，按重要性排序，只要词本身。\n\n"
+        f"用于后续结构化拆解与改写时对齐业务术语。最多 {_MAX_KEYWORDS} 个，按重要性排序，"
+        "只要词本身。\n\n"
         '只输出 JSON：{"keywords": ["关键词1", "关键词2"]}\n\n'
         f"## 需求底稿\n{base_text}{materials}"
     )
 
 
-def _structure_prompt(base_text: str, recall: str, materials: str = "") -> str:
+def _structure_prompt(base_text: str, materials: str = "") -> str:
     return (
-        "下面是本轮需求底稿，以及从知识库召回的业务知识。请做「需求要素结构化拆解」："
+        "下面是本轮需求底稿。请做「需求要素结构化拆解」："
         "把这条需求拆成可逐条核对的需求要素清单。每条给出：\n"
         "- type：要素类型，只能取 功能 / 角色 / 业务对象 / 字段与数据 / 流程与状态 / "
         "规则与约束 / 异常与边界 / 集成与依赖；\n"
         "- title：要素名称（名词短语，方便后续逐条引用）；\n"
         "- detail：该要素在原文里写明的内容（紧贴原文，不补充、不推断）；\n"
         "- source：原文里的依据（引用一句原文；原文没写就留空）。\n"
-        "知识只用来理解术语，不改变「只拆原文写了什么」这条边界；原文没写的要素不要凭空补。\n"
+        "只拆原文写明了什么，原文没写的要素不要凭空补。"
         "配图与原型里出现、正文没写的东西也不算要素；原文说得含糊的，可以拿配图确认控件与文案。\n\n"
         '只输出 JSON：{"items": [{"type": "功能", "title": "…", "detail": "…", '
         '"source": "…"}]}\n\n'
-        f"## 需求底稿\n{base_text}{materials}\n\n"
-        f"## 知识库召回\n{recall or '（无）'}"
+        f"## 需求底稿\n{base_text}{materials}"
     )
 
 
@@ -505,18 +468,13 @@ def _listing(items: list[dict[str, str]]) -> str:
     return "\n".join(lines)
 
 
-def _round_tag(state: ClarifyState) -> str:
-    """检索与挂起用的轮次标签：同一个 thread 里多轮的 call_id 不能重名。"""
-    return f"r{int(state.get('round') or 1)}"
-
-
 def _question_key(text: str) -> str:
     """问题去重的字面键：去掉空白后比较，抓「原样复读」而不是同义改写。"""
     return re.sub(r"\s+", "", text)
 
 
 def _decided_lines(state: ClarifyState) -> list[dict[str, str]]:
-    """本轮每条模糊点的最终结论：知识库裁决优先，其次用户作答，最后默认结论。"""
+    """本轮每条模糊点的最终结论：自行裁决优先，其次用户作答，最后默认结论。"""
     resolved = {item["id"]: item["answer"] for item in state.get("resolved") or []}
     answers = dict(state.get("answers") or {})
     round_tag = str(state.get("round") or 1)
@@ -568,11 +526,11 @@ def _earlier_block(decisions: list[dict[str, str]]) -> str:
 
 
 def _gaps_prompt(
-    base_text: str, structured: str, recall: str,
+    base_text: str, structured: str,
     decisions: list[dict[str, str]] | None = None, materials: str = "",
 ) -> str:
     return (
-        "下面是本轮需求底稿、结构化需求清单，以及从知识库召回的业务知识。"
+        "下面是本轮需求底稿与结构化需求清单。"
         "请做「模糊点全域扫描」：对清单里的每个要素，逐个维度检查是否存在"
         "「模糊或不明确、会直接影响测试设计」的地方。\n"
         f"维度只能取：{' / '.join(_GAP_CATEGORIES)}。\n"
@@ -584,21 +542,19 @@ def _gaps_prompt(
         "- question：要问用户的业务语言问题；\n"
         "- default：用户不回答时直接写进正文的结论——必须是完整、可落地的一句话，"
         "不能是「待定」「需要确认」。\n"
-        "知识库里已经写明的内容不要再问；已经有结论的不要再问；"
+        "原文与补充材料里已经写明的内容不要再问；已经有结论的不要再问；"
         "配图与原型里写明的控件、文案、状态名算已写明，那些不要再问，但也不要据此新增需求；"
         "需求已经足够明确就返回空数组。\n\n"
         '只输出 JSON：{"gaps": [{"element": "…", "category": "…", "level": "…", '
         '"question": "…", "default": "…"}]}\n\n'
         f"## 需求底稿\n{base_text}{materials}\n\n"
-        f"## 结构化需求清单\n{structured or '（无）'}\n\n"
-        f"## 知识库召回\n{recall or '（无）'}"
+        f"## 结构化需求清单\n{structured or '（无）'}"
         f"{_earlier_block(decisions or [])}"
     )
 
 
 def _triage_prompt(
-    prd_text: str, recall: str, lookup: str, gaps: list[dict[str, str]],
-    materials: str = "",
+    prd_text: str, gaps: list[dict[str, str]], materials: str = "",
 ) -> str:
     lines = [
         f"- {gap['id']}｜{gap['category']}｜{gap['level']}｜{gap['question']}"
@@ -607,12 +563,11 @@ def _triage_prompt(
     ]
     listing = "\n".join(lines) or "（无）"
     return (
-        "下面是需求原文、业务知识，以及待裁决的问题清单。"
-        "请优先用业务知识逐条裁决：能裁决的在 resolved 里给出结论（answer 直接写结论，"
-        "必要时附一句依据）；业务知识不足以裁决的不要猜，不要放进 resolved。\n\n"
+        "下面是需求原文与待裁决的问题清单。请先自行核对：能从原文与补充材料直接确定答案的，"
+        "在 resolved 里给出结论（answer 直接写结论，必要时附一句依据）；确定不了的不要猜，"
+        "不要放进 resolved。\n\n"
         '只输出 JSON：{"resolved": [{"id": "g1", "answer": "…"}]}\n\n'
         f"## 待裁决问题\n{listing}\n\n"
-        f"## 业务知识\n{lookup or recall or '（无）'}\n\n"
         f"## 需求底稿\n{prd_text}{materials}"
     )
 
@@ -640,7 +595,6 @@ def _compose_prompt(state: ClarifyState, materials: str = "") -> str:
         f"## 需求底稿\n{base}{materials}\n\n"
         f"## 结构化需求清单\n{_listing(state.get('structured') or []) or '（无）'}\n\n"
         f"## 业务关键词\n{'、'.join(state.get('keywords') or []) or '（无）'}\n\n"
-        f"## 业务知识\n{state.get('recall') or '（无）'}\n\n"
         f"## 裁决结论\n{decisions}{anchor}"
     )
 
@@ -655,7 +609,6 @@ def build_clarify_graph(
     names = _tool_names(tools)
     can_read = "read" in names
     can_write = "write" in names
-    can_search = "knowledge_search" in names
     cwd = _cwd_of(tools)
 
     def ask_json(task: str, what: str) -> dict[str, Any]:
@@ -701,11 +654,8 @@ def build_clarify_graph(
             "round": 1,
             "phase": "read",
             "keywords": [],
-            "recall": "",
-            "recall_calls": {},
             "structured": [],
             "gaps": [],
-            "lookup_calls": {},
             "resolved": [],
             "open_ids": [],
             "answers": {},
@@ -734,7 +684,7 @@ def build_clarify_graph(
         return reset
 
     def keywords(state: ClarifyState) -> dict[str, Any]:
-        """业务关键词：只挑词，不让模型顺便推理。底稿换了就重新挑一遍。"""
+        """业务关键词：只挑词，不让模型顺便推理；供后续拆解与改写对齐业务术语。"""
         base_text = str(state.get("base_text") or "")
         data = ask_json(_keywords_prompt(base_text, _materials_of(state)), "业务关键词分析")
         words: list[str] = []
@@ -742,39 +692,12 @@ def build_clarify_graph(
             word = str(item).strip()
             if word and word not in words:
                 words.append(word)
-        words = words[:_MAX_KEYWORDS]
-        calls: list[dict[str, Any]] = []
-        pairs: dict[str, str] = {}
-        if can_search:
-            # call_id 带轮次：`_results` 按 tool_call_id 从全部历史消息里取结果，
-            # 同名的话第二轮会把上一轮的检索结果一并拼进来。
-            tag = _round_tag(state)
-            for index, word in enumerate(words, start=1):
-                call_id = f"kb-{tag}-k{index}"
-                pairs[call_id] = word
-                calls.append({"id": call_id, "name": "knowledge_search",
-                              "args": {"query": word, "limit": 6, "bucket": "all"}})
-        out: dict[str, Any] = {"keywords": words, "recall_calls": pairs,
-                               "phase": "recall"}
-        if calls:
-            _emit_calls(calls, round_no(state.get("messages") or []))
-            out["messages"] = [AIMessage(content="", tool_calls=calls)]
-        return out
-
-    def recall(state: ClarifyState) -> dict[str, Any]:
-        """召回落地：把关键词那一批检索结果收成知识块存进状态，后续节点都读它。
-
-        没有检索工具就是空串——「查过但没有」和「没查」在状态里必须分得开。
-        """
-        messages = list(state.get("messages") or [])
-        blocks = _knowledge(_results(messages, state.get("recall_calls") or {}))
-        return {"recall": blocks}
+        return {"keywords": words[:_MAX_KEYWORDS]}
 
     def structure(state: ClarifyState) -> dict[str, Any]:
         """结构化解析：把底稿拆成要素清单，每条留下依据（可回溯，不靠印象）。"""
         data = ask_json(
-            _structure_prompt(str(state.get("base_text") or ""),
-                              str(state.get("recall") or ""), _materials_of(state)),
+            _structure_prompt(str(state.get("base_text") or ""), _materials_of(state)),
             "需求结构化解析",
         )
         items: list[dict[str, str]] = []
@@ -795,11 +718,9 @@ def build_clarify_graph(
 
     def gaps(state: ClarifyState) -> dict[str, Any]:
         """模糊点：多维度全域扫描，每条带维度、级别与能直接写进正文的默认结论。"""
-        messages = list(state.get("messages") or [])
         data = ask_json(
             _gaps_prompt(str(state.get("base_text") or ""),
                          _listing(list(state.get("structured") or [])),
-                         str(state.get("recall") or ""),
                          list(state.get("decisions") or []), _materials_of(state)),
             "需求模糊点分析",
         )
@@ -828,36 +749,17 @@ def build_clarify_graph(
             })
             if len(items) >= _MAX_GAPS:
                 break
-        # 只给阻塞与影响两级花检索预算：参考级自带默认结论，查了也不会拿去问用户。
-        wanted = [item for item in items if item["level"] in _GAP_ASK_LEVELS][:_MAX_LOOKUP]
-        calls: list[dict[str, Any]] = []
-        pairs: dict[str, str] = {}
-        if can_search:
-            tag = _round_tag(state)
-            for item in wanted:
-                call_id = f"kb-{tag}-{item['id']}"
-                pairs[call_id] = item["id"]
-                calls.append({"id": call_id, "name": "knowledge_search",
-                              "args": {"query": item["question"], "limit": 6,
-                                       "bucket": "all"}})
-        out: dict[str, Any] = {"gaps": items, "lookup_calls": pairs, "phase": "lookup"}
-        if calls:
-            _emit_calls(calls, round_no(messages))
-            out["messages"] = [AIMessage(content="", tool_calls=calls)]
-        return out
+        return {"gaps": items, "phase": "gaps"}
 
     def triage(state: ClarifyState) -> dict[str, Any]:
-        """裁决：模型只回答知识库答得了的，剩下一律留给人（不静默丢问题）。
+        """裁决：模型只回答能从原文与材料自行确定的，剩下一律留给人（不静默丢问题）。
 
         参考级不参与裁决：它自带默认结论，问了用户也只是默认值，白白占注意力。
         """
-        messages = list(state.get("messages") or [])
         gap_list = [gap for gap in state.get("gaps") or []
                     if gap["level"] in _GAP_ASK_LEVELS]
-        knowledge = _knowledge(_results(messages, state.get("lookup_calls") or {}))
         data = ask_json(
-            _triage_prompt(str(state.get("base_text") or ""),
-                           str(state.get("recall") or ""), knowledge, gap_list,
+            _triage_prompt(str(state.get("base_text") or ""), gap_list,
                            _materials_of(state)),
             "需求裁决",
         )
@@ -923,8 +825,8 @@ def build_clarify_graph(
         与 probe 的分工：probe 是用户回合级（连原文一起重定），这里只走澄清轮次级——
         原文、交付路径、轮次结论都不动。
 
-        第二轮不重挑关键词、不重查知识库、不重拆清单：知识沿用第一轮的召回，本轮结论
-        直接并进结构化清单，下一轮 gaps 就扫这份更新后的清单。
+        第二轮不重挑关键词、不重拆清单：本轮结论直接并进结构化清单，下一轮 gaps 就扫
+        这份更新后的清单。
         """
         rounds = int(state.get("round") or 1)
         doc = str(state.get("doc") or "").strip()
@@ -937,10 +839,9 @@ def build_clarify_graph(
             "seen": [*(state.get("seen") or []), *questions],
             # 清单带上本轮结论：第二轮不再重拆，gaps 只扫这份更新后的清单。
             "structured": _merge_answers(list(state.get("structured") or []), lines),
-            # 第二轮从 gaps 直接开始；phase 只是过渡占位，gaps 会改成 lookup。
+            # 第二轮从 gaps 直接开始；phase 只是过渡占位，gaps 会改成自己的阶段。
             "phase": "read",
             "gaps": [],
-            "lookup_calls": {},
             "resolved": [],
             "open_ids": [],
             "answers": {},
@@ -1006,8 +907,7 @@ def build_clarify_graph(
 
     next_phase = {
         "read": "keywords",
-        "recall": "recall",
-        "lookup": "triage",
+        "gaps": "triage",
         "write": "report",
     }
 
@@ -1046,7 +946,6 @@ def build_clarify_graph(
     graph.add_node("gate", make_gate_node(gate_of, plan_items))
     graph.add_node("tools", run_tools)
     graph.add_node("keywords", keywords)
-    graph.add_node("recall", recall)
     graph.add_node("structure", structure)
     graph.add_node("gaps", gaps)
     graph.add_node("triage", triage)
@@ -1056,14 +955,13 @@ def build_clarify_graph(
     graph.add_node("write_plan", write_plan)
     graph.add_node("report", report)
 
-    routes = {"tools": "tools", "keywords": "keywords", "recall": "recall",
-              "gaps": "gaps", "triage": "triage", "report": "report"}
+    routes = {"tools": "tools", "keywords": "keywords", "structure": "structure",
+              "triage": "triage", "report": "report"}
     graph.add_edge(START, "probe")
     graph.add_edge("probe", "gate")
     graph.add_conditional_edges("gate", after_gate, routes)
     graph.add_conditional_edges("tools", after_gate, routes)
-    graph.add_edge("keywords", "gate")
-    graph.add_edge("recall", "structure")
+    graph.add_edge("keywords", "structure")
     graph.add_edge("structure", "gaps")
     graph.add_edge("gaps", "gate")
     graph.add_conditional_edges("triage", after_triage,

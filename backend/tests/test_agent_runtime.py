@@ -1,7 +1,6 @@
 """装配器单测：实例内容来自数据（提示词/模型/工具），实例本身不持有状态。"""
 
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -141,13 +140,9 @@ def test_registry_uses_given_cwd_and_shared_observations(
         cwd: str = ".",
         session_id: str = "default",
         observed: Any = None,
-        kb: Any = None,
-        agent_id: str = "console",
-        project_id: str = "default",
-        usage: Any = None,                       # C5 新形参：替身的形状要跟住真实签名，否则透传一断链就没人说
     ) -> Any:
         captured.update(
-            {"cwd": cwd, "session_id": session_id, "observed": observed, "kb": kb, "agent_id": agent_id}
+            {"cwd": cwd, "session_id": session_id, "observed": observed}
         )
         return _Registry()
 
@@ -159,14 +154,11 @@ def test_registry_uses_given_cwd_and_shared_observations(
         FileJsonConfigRepository(tmp_path / "capability_config.json"), model_config
     )
     store = FileObservationStore()
-    kb = object()  # 替身 manager：只验证透传形状，不调用
-    runtime = AgentRuntime(capability, model_config, store, kb=kb)
+    runtime = AgentRuntime(capability, model_config, store)
     runtime.build("case_design", "s9", provider_override=MockProvider())
     assert captured["cwd"] == "."  # 默认值：echo 链路与既有调用方不破
     assert captured["session_id"] == "case_design:s9"  # 守卫键与 memory/storage 一样按智能体 scoped
     assert captured["observed"] is store
-    assert captured["kb"] is kb
-    assert captured["agent_id"] == "case_design"
 
 
 def test_registry_uses_project_cwd_when_given(
@@ -182,13 +174,9 @@ def test_registry_uses_project_cwd_when_given(
         cwd: str = ".",
         session_id: str = "default",
         observed: Any = None,
-        kb: Any = None,
-        agent_id: str = "console",
-        project_id: str = "default",
-        usage: Any = None,                       # C5 新形参：替身的形状要跟住真实签名，否则透传一断链就没人说
     ) -> Any:
         captured.update(
-            {"cwd": cwd, "session_id": session_id, "observed": observed, "kb": kb, "agent_id": agent_id}
+            {"cwd": cwd, "session_id": session_id, "observed": observed}
         )
         return _Registry()
 
@@ -226,126 +214,3 @@ def test_instances_are_independent_objects(tmp_path: Path) -> None:
     assert [t.tool_id() for t in a.tools] == [t.tool_id() for t in b.tools]
     assert all(x is not y for x, y in zip(a.tools, b.tools))  # 工具对象也每次新建，不跨请求复用
 
-
-def test_kb_assistant_forced_binding_ignores_capability(tmp_path: Path) -> None:
-    # 公共件均已在模块顶部导入，直接复用（简报「该文件已有的构造 helper 复用」）
-    s = Settings(_env_file=None, kb_bases_dir=str(tmp_path / "bases"))
-    model = ModelConfigService(FileJsonConfigRepository(tmp_path / "m.json"), s)
-    cap = CapabilityConfigService(FileJsonConfigRepository(tmp_path / "c.json"), model)
-    proj = tmp_path / "proj"
-    proj.mkdir()
-
-    class _StubKb:
-        is_enabled = True
-        kb_root_dir = tmp_path / "bases" / "zhb_kb"
-        def workspace_dir(self, project_id="", agent_id=""):
-            return proj / ".AiTester"
-        def run_job_sync(self, name, *, project_id="", agent_id="console", **kw):
-            # 终审项 4 后装配期会预热 status job：RecordingKb 风格记录即可，不触真 reme
-            return SimpleNamespace(success=True, answer="ok", metadata={})
-
-    runtime = AgentRuntime(cap, model, FileObservationStore(), kb=_StubKb())
-    inst = runtime.build(
-        "kb_assistant", "kb-console", provider_override=MockProvider(),
-        cwd=str(proj), project_id="proj_1",
-    )
-    assert [t.name for t in inst.tools] == [
-        "knowledge_search", "prepare_kb_write",
-        "prepare_kb_delete", "prepare_kb_edit", "prepare_kb_frontmatter",
-    ]
-    # 不受能力勾选管辖：case_design 工具集清空也不影响 kb_assistant
-    cap.set_agent_tools("case_design", [])
-    inst2 = runtime.build(
-        "kb_assistant", "kb-console", provider_override=MockProvider(),
-        cwd=str(proj), project_id="proj_1",
-    )
-    assert len(inst2.tools) == 5
-
-
-def test_kb_assistant_warms_kb_instance_on_build(tmp_path: Path) -> None:
-    # knowledge junction 由 reme 实例首启创建；装配期 best-effort status 预热
-    s = Settings(_env_file=None, kb_bases_dir=str(tmp_path / "bases"))
-    model = ModelConfigService(FileJsonConfigRepository(tmp_path / "m.json"), s)
-    cap = CapabilityConfigService(FileJsonConfigRepository(tmp_path / "c.json"), model)
-    proj = tmp_path / "proj"
-    proj.mkdir()
-
-    class _RecordingKb:
-        is_enabled = True
-        kb_root_dir = tmp_path / "bases" / "zhb_kb"
-
-        def __init__(self) -> None:
-            self.calls: list[tuple[str, str, str]] = []
-
-        def workspace_dir(self, project_id="", agent_id=""):
-            return proj / ".AiTester"
-
-        def run_job_sync(self, name, *, project_id="", agent_id="console", **kw):
-            self.calls.append((name, project_id, agent_id))
-            return SimpleNamespace(success=True, answer="ok", metadata={})
-
-    kb = _RecordingKb()
-    runtime = AgentRuntime(cap, model, FileObservationStore(), kb=kb)
-    inst = runtime.build(
-        "kb_assistant", "kb-console", provider_override=MockProvider(),
-        cwd=str(proj), project_id="proj_1",
-    )
-    assert kb.calls == [("status", "proj_1", "kb_assistant")]  # 绑当前项目 Reme
-    assert len(inst.tools) == 5
-
-
-def test_kb_assistant_build_survives_warm_failure(tmp_path: Path) -> None:
-    # 预热失败（reme 坏/超时）只记日志，绝不炸 build()
-    s = Settings(_env_file=None, kb_bases_dir=str(tmp_path / "bases"))
-    model = ModelConfigService(FileJsonConfigRepository(tmp_path / "m.json"), s)
-    cap = CapabilityConfigService(FileJsonConfigRepository(tmp_path / "c.json"), model)
-    proj = tmp_path / "proj"
-    proj.mkdir()
-
-    class _FailingKb:
-        is_enabled = True
-        kb_root_dir = tmp_path / "bases" / "zhb_kb"
-
-        def __init__(self) -> None:
-            self.calls: list[tuple[str, str, str]] = []
-
-        def workspace_dir(self, project_id="", agent_id=""):
-            return proj / ".AiTester"
-
-        def run_job_sync(self, name, *, project_id="", agent_id="console", **kw):
-            self.calls.append((name, project_id, agent_id))
-            raise RuntimeError("reme 实例起不来")
-
-    kb = _FailingKb()
-    runtime = AgentRuntime(cap, model, FileObservationStore(), kb=kb)
-    inst = runtime.build(
-        "kb_assistant", "s", provider_override=MockProvider(),
-        cwd=str(proj), project_id="proj_1",
-    )
-    assert kb.calls == [("status", "proj_1", "kb_assistant")]
-    assert [t.name for t in inst.tools] == [
-        "knowledge_search", "prepare_kb_write",
-        "prepare_kb_delete", "prepare_kb_edit", "prepare_kb_frontmatter",
-    ]
-
-
-def test_kb_assistant_requires_project_id(tmp_path: Path) -> None:
-    s = Settings(_env_file=None, kb_bases_dir=str(tmp_path / "bases"))
-    model = ModelConfigService(FileJsonConfigRepository(tmp_path / "m.json"), s)
-    cap = CapabilityConfigService(FileJsonConfigRepository(tmp_path / "c.json"), model)
-    runtime = AgentRuntime(cap, model, FileObservationStore(), kb=None)
-    with pytest.raises(ConfigNotFoundError, match="必须先选择项目"):
-        runtime.build("kb_assistant", "s", provider_override=MockProvider())
-
-
-def test_kb_assistant_unregistered_kb_degrades(tmp_path: Path) -> None:
-    # kb=None：Reme 工具不在注册表，平台清单 ∩ 注册表 → 空面
-    s = Settings(_env_file=None, kb_bases_dir=str(tmp_path / "bases"))
-    model = ModelConfigService(FileJsonConfigRepository(tmp_path / "m.json"), s)
-    cap = CapabilityConfigService(FileJsonConfigRepository(tmp_path / "c.json"), model)
-
-    runtime = AgentRuntime(cap, model, FileObservationStore(), kb=None)
-    inst = runtime.build(
-        "kb_assistant", "s", provider_override=MockProvider(), project_id="proj_1",
-    )
-    assert [t.name for t in inst.tools] == []

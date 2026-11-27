@@ -17,7 +17,6 @@ from aitester.adapters.tools.file_tools.fs_tool import resolve_path
 
 __all__ = [
     "AuthTarget",
-    "KB_WRITE_IDS",
     "READ_ONLY_IDS",
     "SHELL_IDS",
     "WRITE_IDS",
@@ -28,23 +27,20 @@ __all__ = [
 # 与 services/capability_config.py 的 TOOL_CATALOG 对齐；不新增危险度字段（两套真相禁令）
 WRITE_IDS: tuple[str, ...] = ("write", "edit")
 SHELL_IDS: tuple[str, ...] = ("pwsh", "bash")
-KB_WRITE_IDS: tuple[str, ...] = ("save_to_knowledge",)
 READ_ONLY_IDS: tuple[str, ...] = ("read", "read_html", "grep_search", "glob_search", "ocr",
-                                  "web_search", "knowledge_search", "prepare_kb_write")
+                                  "web_search")
 
 
 def tool_ids_for(perm_mode: str) -> tuple[str, ...]:
     """该档会过闸门的工具 id（测试与说明用；判定本身仍逐条走 `needs_approval`）。"""
     if perm_mode == "free":
         return ()
-    if perm_mode == "strict":
-        return WRITE_IDS + SHELL_IDS + KB_WRITE_IDS
     return WRITE_IDS + SHELL_IDS
 
 
 @dataclass(frozen=True)
 class AuthTarget:
-    category: str        # "write" | "edit" | "shell" | "knowledge"
+    category: str        # "write" | "edit" | "shell"
     action: str          # 卡片上的中文动作
     target: str          # 界内相对项目根；界外原样（解析后的绝对路径不外泄）
     command: str         # 命令全文（批准前必须看全，DETAIL_MAX 不适用）
@@ -62,7 +58,7 @@ def _inside(project_dir: str, raw: str) -> bool:
 
 
 def _shown(project_dir: str, resolved: Path, raw: str) -> str:
-    """界内给相对项目根的展示串，界外给模型原文——KB 卡片不外泄 abs_display 的同一条口径。"""
+    """界内给相对项目根的展示串，界外给模型原文。"""
     root = _root(project_dir)
     try:
         return str(resolved.relative_to(root))
@@ -91,10 +87,6 @@ def plan_target(tool_id: str, args: dict[str, Any], project_dir: str) -> AuthTar
         cwd = str(payload.get("cwd") or "")
         return AuthTarget(category="shell", action="执行命令", target=cwd,
                           command=command, cwd=cwd, remember_key=f"{tool_id}|{command}")
-    if tool_id in KB_WRITE_IDS:
-        # 写入路径由服务端构造，无「界外」语义：boundary 放行、strict 挂（裁定 6 表 + 偏离 5）
-        return AuthTarget(category="knowledge", action="写入知识库", target="", command="",
-                          cwd="", remember_key=f"{tool_id}|{str(payload.get('title') or '')}")
     return None
 
 
@@ -107,9 +99,7 @@ def needs_approval(tool_id: str, args: dict[str, Any], perm_mode: str,
     if plan is None:
         return False
     if perm_mode == "boundary":
-        # 只批界外：界内写入与知识库写入直接放行；shell 一律往下走（裁定 6）
-        if plan.category == "knowledge":
-            return False
+        # 只批界外：界内写入直接放行；shell 一律往下走（裁定 6）
         if plan.category in ("write", "edit") and _inside(
                 project_dir, str((args or {}).get("file_path") or "")):
             return False

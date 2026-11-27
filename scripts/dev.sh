@@ -3,6 +3,7 @@
 # 用法（仓库根或任意目录均可）：
 #   bash scripts/dev.sh
 #   FRONTEND_PORT=5175 bash scripts/dev.sh
+#   FETCH_MODELS=1 bash scripts/dev.sh   # 环境搭建时预取记忆层本地精排模型（约 450MB）
 # 若本机缺少 uv / Node.js，会先自动安装再拉起前后端。
 # Ctrl+C 停止并清理本脚本拉起的进程树。
 
@@ -271,6 +272,19 @@ log "== 安装项目依赖 =="
   # uv 可按需拉取 Python>=3.11，无需本机预装
   uv sync
 )
+
+# 记忆层本地精排模型：hy-memory 的 MEMORY_LOCAL_RERANK_ENABLED 开启时必须在 client 初始化前就位
+# （加载失败即 fail-closed）。默认不下载——精排默认关，450MB 不该成为所有人的首装成本。
+if [[ "${FETCH_MODELS:-0}" == "1" ]] || [[ "${MEMORY_LOCAL_RERANK_ENABLED:-}" =~ ^([1tT][rR][uU][eE]|1|yes|on)$ ]]; then
+  info "预取本地精排模型 nreimers/mmarco-mMiniLMv2-L6-H384-v1（约 450MB，首次才下载）..."
+  if ( cd "$BACKEND_DIR" && uv run python -c 'from huggingface_hub import snapshot_download; print(snapshot_download("nreimers/mmarco-mMiniLMv2-L6-H384-v1"))' ); then
+    ok "精排模型已就绪（Hugging Face 缓存）"
+  else
+    printf '[WARN] 模型预取失败：离线环境请手动放置，并把 MEMORY_LOCAL_RERANK_MODEL 设为该本地目录\n' >&2
+  fi
+else
+  ok "跳过精排模型预取（未开 MEMORY_LOCAL_RERANK_ENABLED；需要时用 FETCH_MODELS=1）"
+fi
 if [[ ! -d "$FRONTEND_DIR/node_modules" ]]; then
   (
     cd "$FRONTEND_DIR"

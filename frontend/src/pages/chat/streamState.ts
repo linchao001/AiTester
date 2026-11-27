@@ -1,4 +1,4 @@
-import type { ChatStep, KbDraft, StreamEvent } from "../../api/client";
+import type { ChatStep, StreamEvent } from "../../api/client";
 
 /** done 事件的类型别名：finalize 只吃终态，签名写死比 Extract 更好读。 */
 export type DoneEvent = Extract<StreamEvent, { type: "done" }>;
@@ -24,7 +24,6 @@ export interface StreamingState {
   rounds: LiveRound[];
   pending: PendingCall[];
   steps: ChatStep[];
-  drafts: KbDraft[];
   waits: WaitCard[];
   stopped: boolean;
   terminal: boolean;     // done/error 已收到：之后的事件一律忽略（终态恒为一条）
@@ -36,7 +35,7 @@ export interface StreamingState {
 
 export function newStreamState(): StreamingState {
   return { runId: "", sessionId: "", title: "", rounds: [], pending: [], steps: [],
-    drafts: [], waits: [], stopped: false, terminal: false, done: null, fail: "",
+    waits: [], stopped: false, terminal: false, done: null, fail: "",
     stages: [] };
 }
 
@@ -82,9 +81,6 @@ export function applyEvent(state: StreamingState, ev: StreamEvent): StreamingSta
         stages: withStage(state.stages, ev.stage),
       };
     }
-    case "draft":
-      return { ...state, drafts: [...state.drafts, ev.draft],
-        stages: withStage(state.stages, ev.stage) };
     case "wait": {
       // 幂等（spec 测试 7）：同一 call_id 的 wait 重发不得复制卡片，也不得把已投的挪位
       if (state.waits.some((w) => w.callId === ev.call_id)) return state;
@@ -126,7 +122,6 @@ function byStageThenRound(stages: string[]) {
 export interface FinalizedTurn {
   content: string;
   steps: ChatStep[];
-  drafts: KbDraft[];
   sessionId: string;
   title: string;
   stopped: boolean;
@@ -151,7 +146,6 @@ export function finalize(state: StreamingState, done: DoneEvent): FinalizedTurn 
   return {
     content: done.reply,
     steps: merged,
-    drafts: state.drafts,
     sessionId: done.session_id || state.sessionId,
     title: done.title || state.title,
     stopped: done.stopped,

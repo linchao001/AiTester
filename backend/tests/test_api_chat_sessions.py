@@ -1,7 +1,6 @@
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 from fastapi.testclient import TestClient
 
 from aitester.adapters.llm import MockProvider
@@ -12,31 +11,12 @@ from aitester.services.session_locator import SessionLocator
 from streaming_fakes import sse_frames
 
 
-# 与 test_api_projects.py:12 同款假 manager：会话端点不碰 reme，免起真实实例
-class _NoopKbManager:
-    # send 装配工具注册表时 PrepareKbWriteTool 要读该属性（零写盘，给个假根即可）
-    kb_root_dir = "kb-root"
-
-    def start(self):
-        pass
-
-    def close_all(self, timeout: float = 30.0):
-        pass
-
-    async def run_job(self, name, *, project_id="default", agent_id="console", **kwargs):
-        return SimpleNamespace(success=True, answer="ok", metadata={})
-
-    def run_job_sync(self, name, *, project_id="default", agent_id="console", **kwargs):
-        return SimpleNamespace(success=True, answer="ok", metadata={})
-
-
 def _app(tmp_path: Path):
     return create_app(
         model_config_path=tmp_path / "m.json",
         capability_config_path=tmp_path / "c.cap.json",
         projects_path=tmp_path / "p.json",
-        settings=Settings(_env_file=None, kb_bases_dir=str(tmp_path / "bases")),
-        kb_manager=_NoopKbManager(),
+        settings=Settings(_env_file=None),
     )
 
 
@@ -129,9 +109,9 @@ def test_list_sessions_returns_rows_for_agent(tmp_path: Path) -> None:
     assert row["message_count"] == 2
 
 
-def test_list_sessions_is_empty_for_unknown_or_platform_agent(tmp_path: Path) -> None:
+def test_list_sessions_is_empty_for_unknown_agent(tmp_path: Path) -> None:
     client, _, pid, _ = _seed(tmp_path)
-    for agent in ("ghost", "kb_assistant"):
+    for agent in ("ghost",):
         r = client.get("/api/chat/sessions",
                        params={"agent_id": agent, "project_id": pid})
         assert r.status_code == 200
@@ -170,7 +150,7 @@ def test_messages_endpoint_returns_steps_without_result(tmp_path: Path) -> None:
 
 def test_messages_unknown_or_temporary_id_returns_404(tmp_path: Path) -> None:
     client, _, pid, _ = _seed(tmp_path)
-    for bad in ("sess_deadbeef", "kb-console"):
+    for bad in ("sess_deadbeef", "tmp-console"):
         r = client.get(
             f"/api/chat/sessions/{bad}/messages",
             params=_msg_params("case_design", pid),
@@ -207,9 +187,9 @@ def test_send_defaults_to_empty_session_id(tmp_path: Path) -> None:
 def test_send_with_temporary_key_does_not_appear_in_list(tmp_path: Path) -> None:
     client = _wired_client(tmp_path)
     pid = _seed_project(client.app, tmp_path)
-    body = _send_body(client, {"session_id": "kb-console", "message": "hi",
+    body = _send_body(client, {"session_id": "tmp-console", "message": "hi",
                                "agent_id": "case_design", "project_id": pid})
-    assert body["session_id"] == "kb-console"
+    assert body["session_id"] == "tmp-console"
     assert client.get("/api/chat/sessions",
                       params={"agent_id": "case_design", "project_id": pid}).json() == {"sessions": []}
 

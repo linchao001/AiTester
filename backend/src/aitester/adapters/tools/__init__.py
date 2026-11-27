@@ -1,7 +1,5 @@
 """接入层-外部工具适配：工具抽象、注册表与内置工具实现。"""
 
-from pathlib import Path
-
 from aitester.adapters.tools.base import AiTooler
 from aitester.adapters.tools.command_tools import COMMAND_TOOLS, BashTool, PwshTool
 from aitester.adapters.tools.file_tools import (
@@ -10,14 +8,6 @@ from aitester.adapters.tools.file_tools import (
     FileObservationStore,
     ReadTool,
     WriteTool,
-)
-from aitester.adapters.tools.kb_tools import (
-    PrepareKbDeleteTool,
-    PrepareKbEditTool,
-    PrepareKbFrontmatterTool,
-    KbSaveTool,
-    KbSearchTool,
-    PrepareKbWriteTool,
 )
 from aitester.adapters.tools.html_tools import HTML_TOOLS, ReadHtmlTool
 from aitester.adapters.tools.ocr_tools import OCR_TOOLS, OcrTool
@@ -29,16 +19,11 @@ def build_default_registry(
     cwd: str = ".",
     session_id: str = "default",
     observed: FileObservationStore | None = None,
-    kb=None,
-    agent_id: str = "console",
-    project_id: str = "",
 ) -> ToolRegistry:
     """构建预装全部内置工具的注册表。
 
     `observed` 为跨请求共享的会话级观察记录，用于「改前必读」守卫；
     不传则新建一个仅在本注册表生命周期内有效的记录。
-    `kb` 为 KbManager（或其同签名替身）；不传则不注册知识库工具；
-    传了但 `kb_enabled` 关闭（`is_enabled` 为假）同样不注册，模型不可见。
     """
     store = observed if observed is not None else FileObservationStore()
     registry = ToolRegistry()
@@ -53,19 +38,6 @@ def build_default_registry(
     for cls in HTML_TOOLS:
         registry.register(cls(cwd=cwd, session_id=session_id, observed=store))
     registry.register(WebSearchTool())
-    if kb is not None and getattr(kb, "is_enabled", True):
-        pid = (project_id or "").strip()
-        registry.register(
-            KbSearchTool(kb=kb, agent_id=agent_id, project_id=pid)
-        )
-        registry.register(
-            KbSaveTool(kb=kb, agent_id=agent_id, project_id=pid)
-        )
-        registry.register(PrepareKbWriteTool(kb_root=Path(kb.kb_root_dir)))
-        # KB 文件维护：硬删/正文替换/删元数据字段——均为零写盘草案工具，落盘只由用户确认后、前端调 /api/kb/{delete,edit,frontmatter_delete} 完成（模型不持执行工具）。
-        registry.register(PrepareKbDeleteTool())
-        registry.register(PrepareKbEditTool())
-        registry.register(PrepareKbFrontmatterTool())
     return registry
 
 
@@ -79,14 +51,8 @@ __all__ = [
     "FileObservationStore",
     "GlobSearchTool",
     "GrepSearchTool",
-    "KbSaveTool",
-    "KbSearchTool",
     "OcrTool",
-    "PrepareKbDeleteTool",
-    "PrepareKbEditTool",
-    "PrepareKbFrontmatterTool",
     "PwshTool",
-    "PrepareKbWriteTool",
     "ReadTool",
     "ReadHtmlTool",
     "ToolRegistry",
