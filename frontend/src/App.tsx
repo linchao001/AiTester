@@ -9,6 +9,7 @@ import SettingsPage from "./pages/SettingsPage";
 import "./App.css";
 
 const tabs = [
+  { to: "/deploy", label: "🧰 测试工作台" },
   { to: "/chat", label: "💬 聊天" },
   { to: "/kb", label: "📚 知识库" },
   { to: "/projects", label: "🗂 项目管理" },

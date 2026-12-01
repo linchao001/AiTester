@@ -6,6 +6,8 @@ from fastapi import FastAPI
 
 from aitester.adapters.tools import FileObservationStore
 from aitester.config import Settings, app_data_dir, get_settings
+from aitester.interaction.autotest_projects import router as test_projects_router
+from aitester.interaction.autotest_runs import router as test_runs_router
 from aitester.interaction.deploy import router as deploy_router
 from aitester.interaction.devices import router as devices_router
 from aitester.interaction.memory import router as memory_router
@@ -18,6 +20,9 @@ from aitester.knowledge.config import KnowledgeConfigService
 from aitester.interaction.sessions import router as sessions_router
 from aitester.services import CapabilityConfigService, ChatService
 from aitester.services.agent_runtime import AgentRuntime
+from aitester.services.autotest_project_config import TestProjectService
+from aitester.services.autotest_run import TestRunService
+from aitester.services.autotest_workspace import WorkspaceService
 from aitester.memory.service import MemoryService
 from aitester.services.checkpoint_registry import ProjectCheckpoints
 from aitester.services.device_config import DeviceService
@@ -106,6 +111,9 @@ def create_app(
     projects_path: Path | None = None,
     devices_path: Path | None = None,
     deploy_dir: Path | None = None,
+    test_projects_path: Path | None = None,
+    test_runs_dir: Path | None = None,
+    automation_root: Path | None = None,
     memory_config_path: Path | None = None,
     knowledge_config_path: Path | None = None,
     settings: Settings | None = None,
@@ -132,6 +140,19 @@ def create_app(
     # 部署记录持久化：records.json + logs/<task_id>.log；任务线程本身仍在内存
     deploy_service = DeployService(
         device_config, deploy_dir=deploy_dir or root / "deploy"
+    )
+    # 自动化测试：项目台账落 ~/.AiTester/test_projects.json；执行记录与日志落 ~/.AiTester/test_runs
+    test_projects = TestProjectService(
+        FileJsonConfigRepository(
+            test_projects_path or root / "test_projects.json"
+        )
+    )
+    automation_workspace = WorkspaceService(automation_root or root / "automation")
+    test_runs = TestRunService(
+        test_projects,
+        device_config,
+        workspace=automation_workspace,
+        run_dir=test_runs_dir or root / "test_runs",
     )
     # 记忆层配置：落 ~/.AiTester/memory_config.json；记忆库本身落 ~/.AiTester/mem
     memory_config = MemoryConfigService(
@@ -170,6 +191,9 @@ def create_app(
     application.state.device_config = device_config
     application.state.device_probe = SshDeviceProbe(timeout=s.device_probe_timeout)
     application.state.deploy_service = deploy_service
+    application.state.test_projects = test_projects
+    application.state.test_runs = test_runs
+    application.state.automation_workspace = automation_workspace
     application.state.memory_config = memory_config
     application.state.memory = memory_service
     application.state.file_observations = FileObservationStore()
@@ -205,6 +229,8 @@ def create_app(
     application.include_router(projects_router)
     application.include_router(devices_router)
     application.include_router(deploy_router)
+    application.include_router(test_projects_router)
+    application.include_router(test_runs_router)
     application.include_router(project_browse_router)
     application.include_router(sessions_router)
     application.include_router(knowledge_router)

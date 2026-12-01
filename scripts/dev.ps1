@@ -4,17 +4,26 @@
     用法：在仓库根执行
       powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dev.ps1
     若本机缺少 uv / Node.js，会先自动安装再拉起前后端。
-    同时启动后端(uvicorn :8000)与前端(vite)，Ctrl+C 或按任意键停止，退出时清理整棵进程树。
+    同时启动后端(uvicorn :18000，可用 -BackendPort 改)与前端(vite)，Ctrl+C 或按任意键停止，退出时清理整棵进程树。
     端口上若残留本项目上一次启动的服务进程，会先结束其进程树再启动；
     被非本项目进程占用时不自动结束（避免误杀第三方程序），此时用 -FrontendPort 换端口：
       powershell ... -File scripts\dev.ps1 -FrontendPort 5175
+      powershell ... -File scripts\dev.ps1 -BackendPort 8010 -FrontendPort 5175
+
+    服务器部署（默认已对外，用服务器 IP 从其他机器访问）：
+      powershell ... -File scripts\dev.ps1
+      powershell ... -File scripts\dev.ps1 -ListenHost 127.0.0.1   # 只允许本机访问
+    默认监听 0.0.0.0，可从其他机器用 http://<服务器IP>:15173 访问；
+    后端仍只绑 127.0.0.1，由前端 vite 代理 /api，只有前端端口对外。
     环境搭建阶段可顺带预取记忆层本地精排模型（约 450MB，仅首次下载）；
     它也由 MEMORY_LOCAL_RERANK_ENABLED=1 自动触发：
       powershell ... -File scripts\dev.ps1 -FetchModels
 #>
 
 param(
-    [int]$FrontendPort = 5173,
+    [int]$FrontendPort = 15173,
+    [int]$BackendPort = 18000,
+    [string]$ListenHost = '0.0.0.0',
     [switch]$FetchModels
 )
 
@@ -22,8 +31,14 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $backendDir = Join-Path $root 'backend'
 $frontendDir = Join-Path $root 'frontend'
-$backendPort = 8000
+$backendPort = $BackendPort
 $frontendPort = $FrontendPort
+# 监听地址：默认 0.0.0.0，可用服务器 IP 访问；只想本机用 -ListenHost 127.0.0.1
+$listenHost = $ListenHost
+# 前端 vite 的 /api 代理默认指向 127.0.0.1:18000；后端换端口时必须同步告知，否则前端仍打旧端口
+$env:VITE_PROXY_TARGET = "http://127.0.0.1:$backendPort"
+# vite 绑定地址：非回环时允许用域名访问（纯 IP 访问 vite 本身已放行）
+$env:VITE_HOST = $listenHost
 # 只认本项目「服务」的路径：backend/ 与 frontend/ 下的进程、以及 dev.ps1 自身派生的进程树。
 # 故意不含仓库根，避免把 prototype\serve.js（8899 走查用原型服务）等本项目其它进程误杀。
 $ownMarkers = @(
@@ -79,9 +94,28 @@ function Ensure-Uv {
     Write-Host "[OK] uv 安装完成: $((Get-Command uv).Source)" -ForegroundColor Green
 }
 
+function Test-NodeVersion {
+    # vite 5 用了顶层 await（vite/bin/vite.js），Node < 18 会报
+    # "SyntaxError: Unexpected reserved word"。
+    $raw = "$(node -v 2>$null)".Trim()
+    if (-not $raw) {
+        Write-Host '[FAIL] 无法读取 Node.js 版本（node -v 无输出）' -ForegroundColor Red
+        Write-Host '       请重新安装 Node.js LTS：https://nodejs.org/' -ForegroundColor Yellow
+        exit 1
+    }
+    $major = 0
+    if (-not [int]::TryParse(($raw.TrimStart('v') -split '\.')[0], [ref]$major)) { $major = 0 }
+    if ($major -lt 18) {
+        Write-Host "[FAIL] Node.js 版本过低（当前 $raw，vite 5 需要 >= v18）" -ForegroundColor Red
+        Write-Host '       请升级 Node.js LTS 后再运行（winget upgrade OpenJS.NodeJS.LTS 或 https://nodejs.org/）' -ForegroundColor Yellow
+        exit 1
+    }
+}
+
 function Ensure-Node {
     Refresh-Path
     if ((Test-Cmd 'node') -and (Test-Cmd 'npm')) {
+        Test-NodeVersion
         Write-Host "[OK] 已找到 Node.js $($(node -v)) / npm $($(npm -v))" -ForegroundColor Green
         return
     }
@@ -118,6 +152,7 @@ function Ensure-Node {
         Write-Host '[FAIL] Node.js 已安装但当前会话仍找不到 node/npm，请重新打开终端后再试' -ForegroundColor Red
         exit 1
     }
+    Test-NodeVersion
     Write-Host "[OK] Node.js 安装完成: $($(node -v)) / npm $($(npm -v))" -ForegroundColor Green
 }
 
@@ -207,7 +242,7 @@ function Clear-Port([int]$Port, [string]$Label) {
                 if ($Label -eq '前端') {
                     Write-Host '       为避免误杀第三方程序不会自动结束它，可用 -FrontendPort 指定其他端口。' -ForegroundColor Yellow
                 } else {
-                    Write-Host '       为避免误杀第三方程序不会自动结束它，请先手工停止该进程。' -ForegroundColor Yellow
+                    Write-Host '       为避免误杀第三方程序不会自动结束它，可用 -BackendPort 指定其他端口。' -ForegroundColor Yellow
                 }
                 exit 1
             }
@@ -271,7 +306,12 @@ Push-Location $backendDir
 try {
     # uv 可按需拉取 Python>=3.11，无需本机预装
     & uv sync
-    if ($LASTEXITCODE -ne 0) { Write-Host '[FAIL] uv sync 失败' -ForegroundColor Red; exit 1 }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host '[FAIL] uv sync 失败' -ForegroundColor Red
+        Write-Host '       若提示 Permission denied / 拒绝访问，多为 backend\.venv 被其他权限的进程占用或属主异常；可删掉 backend\.venv 后重跑。' -ForegroundColor Yellow
+        Write-Host '       离线环境请检查网络与本地 lib\ 下的 wheel。' -ForegroundColor Yellow
+        exit 1
+    }
 } finally {
     Pop-Location
 }
@@ -309,7 +349,7 @@ if (-not (Test-Path (Join-Path $frontendDir 'node_modules'))) {
 Write-Host '== 启动前后端 ==' -ForegroundColor Cyan
 $uvPath = (Get-Command uv).Source
 $backend = Start-Process -FilePath $uvPath `
-    -ArgumentList 'run', 'uvicorn', 'aitester.main:app', '--host', '127.0.0.1', '--port', $backendPort, '--reload' `
+    -ArgumentList 'run', 'python', '-m', 'uvicorn', 'aitester.main:app', '--host', '127.0.0.1', '--port', $backendPort, '--reload' `
     -WorkingDirectory $backendDir -NoNewWindow -PassThru
 $npmCmd = if (Test-Cmd 'npm.cmd') { (Get-Command npm.cmd).Source } else { (Get-Command npm).Source }
 $frontend = Start-Process -FilePath $npmCmd `
@@ -322,7 +362,20 @@ try {
     if (-not ($okBackend -and $okFrontend)) { throw '服务未就绪' }
 
     Write-Host ''
-    Write-Host "AiTester 已就绪：打开 http://localhost:$frontendPort （Ctrl+C 或按任意键停止）" -ForegroundColor Green
+    if ($listenHost -eq '0.0.0.0' -or $listenHost -eq '::') {
+        Write-Host "AiTester 已就绪（监听 ${listenHost}:$frontendPort）：" -ForegroundColor Green
+        Write-Host "  本机   http://localhost:$frontendPort" -ForegroundColor Green
+        $localIp = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
+            Select-Object -ExpandProperty IPAddress -First 1)
+        if ($localIp) {
+            Write-Host "  服务器 http://$($localIp[0]):$frontendPort" -ForegroundColor Green
+        }
+        Write-Host '  Ctrl+C 或按任意键停止' -ForegroundColor DarkGray
+    } else {
+        Write-Host "AiTester 已就绪：打开 http://localhost:$frontendPort （Ctrl+C 或按任意键停止）" -ForegroundColor Green
+        Write-Host "       当前只监听 $listenHost，其他机器访问不到；需要对外时去掉 -ListenHost。" -ForegroundColor Yellow
+    }
     $keyPolling = $true
     while ($true) {
         if ($keyPolling) {

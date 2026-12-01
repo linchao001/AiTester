@@ -452,3 +452,134 @@ class DeployRecordLogResponse(BaseModel):
     log: str = ""
     next_offset: int = 0
     error: str = ""
+
+
+class TestProjectInfo(BaseModel):
+    """自动化测试项目：登记仓库 SSH 链接与执行档案，指令本身随每次请求传入。"""
+
+    id: str
+    name: str
+    desc: str = ""
+    repo_ssh: str
+    default_device_id: str = ""
+    workdir: str = ""
+    command: str = ""
+    python_version: str = "3.12"
+    install_command: str = ""
+    env_vars: dict[str, str] = Field(default_factory=dict)
+    timeout: int | None = None
+    report_entry: str = ""
+    junit_path: str = ""
+    # 执行记录的「重跑失败用例」入口开关，默认关闭
+    rerun_failed: bool = False
+    updated: str
+
+
+class TestProjectsResponse(BaseModel):
+    projects: list[TestProjectInfo]
+
+
+class TestProjectCreateRequest(BaseModel):
+    name: str
+    desc: str = ""
+    repo_ssh: str
+    default_device_id: str = ""
+    workdir: str = ""
+    command: str = ""
+    python_version: str = "3.12"
+    install_command: str = ""
+    env_vars: dict[str, str] = Field(default_factory=dict)
+    timeout: int | None = None
+    report_entry: str = ""
+    junit_path: str = ""
+    rerun_failed: bool = False
+
+
+class TestProjectUpdateRequest(BaseModel):
+    name: str
+    desc: str = ""
+    repo_ssh: str
+    default_device_id: str = ""
+    workdir: str = ""
+    command: str = ""
+    python_version: str = "3.12"
+    install_command: str = ""
+    env_vars: dict[str, str] = Field(default_factory=dict)
+    timeout: int | None = None
+    report_entry: str = ""
+    junit_path: str = ""
+    rerun_failed: bool = False
+
+
+class TestWorkspaceInfo(BaseModel):
+    """自动化仓库工作区的只读状态（准备过程中可能短暂为未就绪）。"""
+
+    repo_dir: str
+    workdir: str = ""
+    cloned: bool
+    commit: str = ""
+    env_ready: bool = False
+    deps_hash: str = ""
+    python_version: str = ""
+
+
+class TestRunStartRequest(BaseModel):
+    project_id: str
+    device_id: str = ""
+    # 留空则回退项目档案里的默认指令
+    command: str = ""
+    mode: str = "direct"
+
+
+class TestRunInfo(BaseModel):
+    """一次执行的快照：log 只返回 offset 之后的增量，next_offset 供前端下次续读。"""
+
+    run_id: str
+    project_id: str
+    project_name: str
+    device_id: str
+    device_name: str
+    host: str
+    repo_ssh: str
+    command: str
+    mode: str = "direct"
+    status: str
+    log: str = ""
+    next_offset: int = 0
+    error: str = ""
+    exit_code: int | None = None
+    git_commit: str = ""
+    report_path: str = ""
+    total_cases: int = 0
+    passed_cases: int = 0
+    failed_cases: int = 0
+    skipped_cases: int = 0
+    started_at: float
+    finished_at: float | None = None
+
+
+class TestRunsResponse(BaseModel):
+    runs: list[TestRunInfo]
+
+
+class TestRunLogResponse(BaseModel):
+    run_id: str
+    status: str
+    log: str = ""
+    next_offset: int = 0
+    error: str = ""
+    exit_code: int | None = None
+    report_path: str = ""
+
+
+class TestRunStopResponse(BaseModel):
+    ok: bool
+
+
+class TestRunDeleteRequest(BaseModel):
+    run_ids: list[str] = Field(default_factory=list)
+
+
+class TestRunDeleteResponse(BaseModel):
+    deleted: int
+    skipped_unsettled: int

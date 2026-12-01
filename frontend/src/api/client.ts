@@ -756,3 +756,158 @@ export function getDeployRecordLog(taskId: string, offset: number): Promise<Depl
   const q = new URLSearchParams({ offset: String(offset) });
   return apiFetch<DeployRecordLog>(`/api/deploy/records/${taskId}/log?${q}`);
 }
+
+/* 环境部署 · 自动化测试：项目只登记仓库 SSH 链接，台账落
+   ~/.AiTester/test_projects.json；执行记录与日志落 ~/.AiTester/test_runs。 */
+
+export interface TestProject {
+  id: string;
+  name: string;
+  desc: string;
+  repo_ssh: string;
+  default_device_id: string;
+  /** 仓库内执行目录；空=仓库根 */
+  workdir: string;
+  /** 默认指令模板，{ip} 会替换成所选设备主机；空=执行时必须手填 */
+  command: string;
+  python_version: string;
+  install_command: string;
+  env_vars: Record<string, string>;
+  /** 执行超时秒数；null=不限制 */
+  timeout: number | null;
+  report_entry: string;
+  junit_path: string;
+  /** 执行记录的「重跑失败用例」入口开关；默认关闭 */
+  rerun_failed: boolean;
+  updated: string;
+}
+
+export interface TestProjectsResponse {
+  projects: TestProject[];
+}
+
+export interface TestProjectFormValues {
+  name: string;
+  desc: string;
+  repo_ssh: string;
+  default_device_id: string;
+  workdir: string;
+  command: string;
+  python_version: string;
+  install_command: string;
+  env_vars: Record<string, string>;
+  /** 执行超时秒数；null=不限制 */
+  timeout: number | null;
+  report_entry: string;
+  junit_path: string;
+  rerun_failed: boolean;
+}
+
+export function getTestProjects(): Promise<TestProjectsResponse> {
+  return apiFetch<TestProjectsResponse>("/api/test-projects");
+}
+
+export function postTestProject(values: TestProjectFormValues): Promise<TestProject> {
+  return apiFetch<TestProject>("/api/test-projects", {
+    method: "POST", headers: JSON_HEADERS, body: JSON.stringify(values) });
+}
+
+export function putTestProject(
+  id: string, values: TestProjectFormValues,
+): Promise<TestProject> {
+  return apiFetch<TestProject>(`/api/test-projects/${id}`, {
+    method: "PUT", headers: JSON_HEADERS, body: JSON.stringify(values) });
+}
+
+/** 204 由 apiFetch 短路成 null（与 deleteProject 同款），失败时抛 ApiError。 */
+export function deleteTestProject(id: string): Promise<null> {
+  return apiFetch<null>(`/api/test-projects/${id}`, { method: "DELETE" });
+}
+
+/** 执行结果四态：未开始（排队中）/ 进行中 / 已完成（含失败）/ 被终止。 */
+export type TestRunStatus = "pending" | "running" | "finished" | "terminated";
+
+export interface TestRunInfo {
+  run_id: string;
+  project_id: string;
+  project_name: string;
+  device_id: string;
+  device_name: string;
+  host: string;
+  repo_ssh: string;
+  /** 历史执行记录里的指令快照；项目配置本身不再保存指令。 */
+  command: string;
+  mode: "direct" | "custom";
+  status: TestRunStatus;
+  log: string;
+  next_offset: number;
+  error: string;
+  exit_code: number | null;
+  git_commit: string;
+  report_path: string;
+  total_cases: number;
+  passed_cases: number;
+  failed_cases: number;
+  skipped_cases: number;
+  started_at: number;
+  finished_at: number | null;
+}
+
+export interface TestRunStart {
+  project_id: string;
+  device_id: string;
+  command: string;
+  mode: "direct" | "custom";
+}
+
+export function postTestRun(values: TestRunStart): Promise<TestRunInfo> {
+  return apiFetch<TestRunInfo>("/api/test-runs", {
+    method: "POST", headers: JSON_HEADERS, body: JSON.stringify(values) });
+}
+
+export function getTestRuns(projectId = ""): Promise<{ runs: TestRunInfo[] }> {
+  const q = new URLSearchParams(projectId ? { project_id: projectId } : {});
+  const suffix = q.toString() ? `?${q}` : "";
+  return apiFetch<{ runs: TestRunInfo[] }>(`/api/test-runs${suffix}`);
+}
+
+export interface TestRunLog {
+  run_id: string;
+  status: TestRunStatus;
+  log: string;
+  next_offset: number;
+  error: string;
+  exit_code: number | null;
+  report_path: string;
+}
+
+export function getTestRunLog(runId: string, offset: number): Promise<TestRunLog> {
+  const q = new URLSearchParams({ offset: String(offset) });
+  return apiFetch<TestRunLog>(`/api/test-runs/${runId}/log?${q}`);
+}
+
+export function stopTestRun(runId: string): Promise<{ ok: boolean }> {
+  return apiFetch<{ ok: boolean }>(`/api/test-runs/${runId}/stop`, {
+    method: "POST" });
+}
+
+/** 按该次执行的报告新增一条记录，只重跑报告里的失败用例。 */
+export function rerunTestRunFailed(runId: string): Promise<TestRunInfo> {
+  return apiFetch<TestRunInfo>(`/api/test-runs/${runId}/rerun-failed`, {
+    method: "POST" });
+}
+
+export function deleteTestRun(runId: string): Promise<null> {
+  return apiFetch<null>(`/api/test-runs/${runId}`, { method: "DELETE" });
+}
+
+export interface TestRunDeleteResult {
+  deleted: number;
+  /** 未开始与进行中的记录不会被删除，数量在这里返回。 */
+  skipped_unsettled: number;
+}
+
+export function deleteTestRuns(runIds: string[]): Promise<TestRunDeleteResult> {
+  return apiFetch<TestRunDeleteResult>("/api/test-runs/batch-delete", {
+    method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ run_ids: runIds }) });
+}

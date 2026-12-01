@@ -8,7 +8,7 @@ type DeployTab = "device" | "env" | "test";
 const SECTIONS: { id: DeployTab; icon: string; label: string; desc: string }[] = [
   { id: "device", icon: "🖥", label: "设备管理", desc: "登记测试设备，维护 SSH 连接状态" },
   { id: "env", icon: "🧱", label: "测试环境", desc: "向 SSH 连接正常的设备部署全量安装包" },
-  { id: "test", icon: "🧪", label: "自动化测试", desc: "在指定环境上执行自动化用例并查看批次结果" },
+  { id: "test", icon: "🧪", label: "自动化测试", desc: "登记测试项目的 git 仓库与执行指令，在已连接设备上手动执行" },
 ];
 
 function isTab(value: string | null): value is DeployTab {
@@ -45,7 +45,6 @@ export default function DeployPage() {
             <div className="sub">{section.desc}</div>
           </div>
           <div className="spacer"></div>
-          {tab === "test" && <span className="dep-stage">前端骨架 · 示例数据</span>}
         </div>
         <div className="set-main-body">
           {tab === "device" && <DevicePane />}

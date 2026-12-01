@@ -34,6 +34,7 @@ from aitester.services.device_config import (
     DeviceService,
 )
 from aitester.services.device_probe import host_of
+from aitester.services.log_buffer import LogBuffer
 from aitester.services.model_config import ConfigNotFoundError
 from aitester.storage import FileJsonConfigRepository
 
@@ -83,10 +84,21 @@ class DeployTask:
     host: str
     package_url: str
     status: str = "running"  # running / succeeded / failed
-    log: str = ""
     error: str = ""
     started_at: float = field(default_factory=time.time)
     finished_at: float | None = None
+    # 日志分块累积：`log += chunk` 在下载/安装的大输出下是 O(n²) 复制。
+    _log: LogBuffer = field(default_factory=LogBuffer, repr=False)
+
+    @property
+    def log(self) -> str:
+        return self._log.text
+
+    def append_log(self, text: str) -> None:
+        self._log.append(text)
+
+    def log_from(self, offset: int) -> str:
+        return self._log.from_offset(offset)
 
     def record(self) -> dict[str, Any]:
         return {
@@ -182,14 +194,15 @@ class DeployService:
                 raise KeyError(task_id)
             snapshot = copy.deepcopy(record)
             task = self._tasks.get(task_id)
-            memory_log = task.log if task is not None else ""
-        text = memory_log
-        if self._log_dir is not None:
-            path = self._log_dir / f"{task_id}.log"
-            if path.exists():
-                text = path.read_text(encoding="utf-8", errors="replace")
-        start = max(0, offset)
-        return snapshot, text[start:], len(text)
+            if task is not None:
+                # 运行期读内存分块，不再每次轮询整份 read_text 落盘日志
+                return snapshot, task.log_from(offset), len(task._log)
+            text = ""
+            if self._log_dir is not None:
+                path = self._log_dir / f"{task_id}.log"
+                if path.exists():
+                    text = path.read_text(encoding="utf-8", errors="replace")
+            return snapshot, text[max(0, offset):], len(text)
 
     def start(self, device_ids: list[str], package_url: str) -> list[DeployTask]:
         url = validate_package_url(package_url)
@@ -231,8 +244,7 @@ class DeployService:
             task = self._tasks.get(task_id)
             if task is None:
                 raise KeyError(task_id)
-            start = max(0, offset)
-            return task, task.log[start:]
+            return task, task.log_from(offset)
 
     def _run(self, task: DeployTask, device: dict[str, Any]) -> None:
         try:
@@ -257,7 +269,7 @@ class DeployService:
     def _append(self, task: DeployTask, text: str) -> None:
         clean = text.replace("\r\n", "\n").replace("\r", "\n")
         with self._lock:
-            task.log += clean
+            task.append_log(clean)
             if self._log_dir is not None:
                 self._log_dir.mkdir(parents=True, exist_ok=True)
                 path = self._log_dir / f"{task.task_id}.log"

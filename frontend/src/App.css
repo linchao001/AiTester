@@ -606,6 +606,56 @@
   .dep-field{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;color:#5c554b;white-space:nowrap}
   .dep-field select{border:1px solid var(--line);border-radius:999px;padding:5px 10px;font-size:12.5px;background:#fff;color:inherit;max-width:240px}
   .dep-field select:focus{outline:none;border-color:var(--primary)}
+  /* 自动化测试（测试工作台）：项目台账 + 执行档案 + 执行记录。
+     复用 .dep-* 既有视觉语言与 .p-table/.mini-btn/.btn-primary，只补本模块独有形态。 */
+  .dep-alert{display:flex;align-items:flex-start;gap:8px;background:#fdecea;color:var(--fail);
+    border-left:3px solid var(--fail);border-radius:8px;padding:9px 12px;
+    font-size:12.5px;line-height:1.65;font-weight:600}
+  .dep-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px}
+  .dep-card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 16px;
+    box-shadow:0 2px 8px rgba(60,45,20,.05);display:flex;flex-direction:column;gap:8px}
+  .dep-card.clickable{cursor:pointer;transition:border-color .15s ease,box-shadow .15s ease,transform .15s ease}
+  .dep-card.clickable:hover{border-color:var(--primary);box-shadow:0 6px 18px rgba(60,45,20,.12);transform:translateY(-1px)}
+  .dep-card.clickable:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+  .dep-detail{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 16px;
+    margin-bottom:16px;box-shadow:0 2px 8px rgba(60,45,20,.05);display:flex;flex-direction:column;gap:8px}
+  .dep-detail-row{display:flex;align-items:center;gap:12px;min-width:0;font-size:12.5px}
+  .dep-detail-k{flex:none;font-weight:600;color:var(--text-2)}
+  .dep-detail-row .dep-pkg{min-width:0}
+  .dep-card-head .card-tail{margin-left:auto}
+  .dep-card-head{display:flex;align-items:center;gap:8px}
+  .dep-card-name{font-size:14px;font-weight:800;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .dep-card-head .dep-badge{margin-left:auto;flex:none}
+  .dep-card-kind{font-size:11.5px;color:var(--text-2)}
+  .dep-kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:12.5px;margin:2px 0}
+  .dep-kv dt{color:var(--text-2);white-space:nowrap}
+  .dep-kv dd{text-align:right;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .dep-card-acts{display:flex;align-items:center;gap:6px;margin-top:4px;padding-top:10px;border-top:1px solid #f1ebe1}
+  .dep-card-acts .mini-btn.danger{margin-left:auto}
+  /* 执行记录表：指令列内容长度不可控，固定布局让「执行指令」列吸收剩余宽度并在列内省略，
+     其余列（尤其右侧「操作」）宽度固定，不会因指令过长被挤出可视区。 */
+  .dep-table-full{max-width:none;margin:0;overflow-x:auto}
+  .dep-table-full table{table-layout:fixed;min-width:900px}
+  .dep-table-full td{overflow-wrap:anywhere}
+  .dep-table-full .row-acts{flex-wrap:wrap;white-space:normal}
+  .dep-pager{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+    margin-top:12px;font-size:12px;color:var(--text-2)}
+  .dep-pager .spacer{flex:1}
+  .dep-pager select{border:1px solid var(--line);border-radius:999px;padding:3px 8px;
+    margin:0 4px;font-size:12px;background:#fff;color:inherit}
+  .dep-note{margin:-6px 0 16px;font-size:12px;color:var(--text-2)}
+  .dep-report-modal{width:min(1320px,96vw)}
+  .dep-report-modal .m-body{max-height:86vh;padding:0;overflow:hidden}
+  .dep-report-body{height:80vh;background:#fff}
+  .dep-report-frame{width:100%;height:80vh;border:0;display:block;background:#fff}
+  .dep-log-cmd{display:flex;align-items:center;gap:8px;min-width:0;font-size:12px}
+  .dep-log-k{flex:none;color:var(--text-2);font-weight:600}
+  .dep-log-cmd .dep-pkg{min-width:0}
+  /* 日志只渲染尾窗（见 logStream.ts），超出的历史被折叠时给一行提示，避免误以为日志缺失 */
+  .dep-log-trunc{font-size:11.5px;color:var(--text-2);text-align:center;padding:2px 0}
+  /* 执行结果四态徽标：finished 复用绿、running 复用橙、terminated/pending 复用灰 */
+  .dep-badge.finished{color:var(--ok);background:#e5f4ea}
+  .dep-badge.terminated,.dep-badge.pending{color:var(--text-2);background:#f4efe6}
   /* 7) 设置 · 知识库页（原型无此页）：顶部状态横幅 + 四项配置状态卡 + 分组表单。
         形态复用既有视觉语言（--primary-soft 渐变、12/14px 圆角、同款柔和阴影、
         .btn-primary），只补本页独有的布局，零新增色值。 */
