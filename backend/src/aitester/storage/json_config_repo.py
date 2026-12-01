@@ -1,7 +1,9 @@
 import json
 import os
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
+
+from aitester.storage.ports import ConfigRepository
 
 
 class ConfigStorageError(RuntimeError):
@@ -12,12 +14,8 @@ class ConfigStorageError(RuntimeError):
         self.detail = detail
 
 
-class JsonConfigRepository(Protocol):
-    """运行期配置 JSON 持久化抽象。"""
-
-    def load(self) -> dict[str, Any] | None: ...
-
-    def save(self, config: dict[str, Any]) -> None: ...
+# 协议已上移到 ports.py（引擎中立）；旧名保留为类型别名，服务层 12 处 import 零改动
+JsonConfigRepository = ConfigRepository
 
 
 class FileJsonConfigRepository:

@@ -1,10 +1,16 @@
-"""存储层：实体持久化抽象 + 配置读写 + 项目级 SQLite。"""
+"""存储层：引擎中立端口（ports）+ JSON 文件/SQLite 现实现 + 引擎注册表（engines）。"""
 from aitester.storage.base import Repository
 from aitester.storage.in_memory import InMemoryRepository
 from aitester.storage.json_config_repo import (
     ConfigStorageError,
     FileJsonConfigRepository,
     JsonConfigRepository,
+)
+from aitester.storage.ports import (
+    ConfigRepository,
+    LogStore,
+    ProjectStoreBackend,
+    TaskStoreProtocol,
 )
 from aitester.storage.sqlite import open_store
 
@@ -14,5 +20,9 @@ __all__ = [
     "ConfigStorageError",
     "FileJsonConfigRepository",
     "JsonConfigRepository",
+    "ConfigRepository",
+    "LogStore",
+    "ProjectStoreBackend",
+    "TaskStoreProtocol",
     "open_store",
 ]
