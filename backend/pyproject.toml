@@ -20,6 +20,12 @@ dependencies = [
   # 记忆底座（腾讯混元 Hy-Memory 2.0）：[all] 含 qdrant/faiss/graph/mysql/postgres/rerank 后端
   "hy-memory[all]==2.0.4",
   "paramiko>=3.4",
+  # MariaDB 存储引擎（storage/engines/mariadb/）：纯 Python 驱动，无 ORM
+  "pymysql>=1.1",
+  # PostgreSQL 存储引擎（storage/engines/postgres/）：psycopg 3 二进制包
+  "psycopg[binary]>=3.2",
+  # 官方 PG 检查点 saver（智能体检查点轴 postgresql://）
+  "langgraph-checkpoint-postgres>=2.0",
 ]
 
 [dependency-groups]

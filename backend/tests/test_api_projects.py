@@ -95,10 +95,12 @@ def test_default_config_lives_in_home_app_dir(tmp_path, monkeypatch):
     application = create_app(settings=Settings(_env_file=None))
     c = TestClient(application)
     c.post("/api/projects", json=_body(c))
-    assert (tmp_path / ".AiTester" / "projects.json").exists()
+    # 一期默认 SQLite：平台数据落 platform.db；不再写 JSON 台账文件
+    assert (tmp_path / ".AiTester" / "platform.db").exists()
+    assert not (tmp_path / ".AiTester" / "projects.json").exists()
+    assert not (tmp_path / ".AiTester" / "memory_config.json").exists()
     assert not (tmp_path / "data").exists()
-    # 记忆层也归口在应用级目录：配置跟着 projects.json 走，记忆库根在 ~/.AiTester/mem
-    assert (tmp_path / ".AiTester" / "memory_config.json").exists()
+    # 记忆层仍归口应用级目录：记忆库根在 ~/.AiTester/mem
     assert c.get("/api/memory").json()["runtime"]["root"] == str(
         tmp_path / ".AiTester" / "mem"
     )

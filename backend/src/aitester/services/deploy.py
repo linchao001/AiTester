@@ -139,8 +139,7 @@ class DeployService:
         self._pkgs_domain = pkgs_domain
         self._tasks: dict[str, DeployTask] = {}
         self._lock = threading.Lock()
-        # 部署记录持久化：records.json 存摘要，logs/<task_id>.log 存完整日志
-        self._deploy_dir = deploy_dir
+
         # 注入优先（引擎 bundle）；默认保持 deploy_dir/records.json + logs/
         self._repo = repo
         if self._repo is None and deploy_dir is not None:

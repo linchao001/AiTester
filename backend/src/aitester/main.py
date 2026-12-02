@@ -34,7 +34,11 @@ from aitester.services.pending import PendingRegistry
 from aitester.services.project_config import ProjectService, dir_exists
 from aitester.services.run_registry import RunRegistry
 from aitester.services.session_locator import SessionLocator
-from aitester.storage import FileJsonConfigRepository
+from aitester.storage import (
+    StoragePaths,
+    build_checkpoint_backend,
+    build_platform_storage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -120,56 +124,49 @@ def create_app(
 ) -> FastAPI:
     s = settings or get_settings()
     root = app_data_dir()      # 现取：测试改 config.APP_DATA_DIR 即可整体改道
-    model_config = ModelConfigService(
-        FileJsonConfigRepository(model_config_path or root / "model_config.json"),
-        s,
-    )
-    capability_config = CapabilityConfigService(
-        FileJsonConfigRepository(
-            capability_config_path or root / "capability_config.json"
+    # 平台存储：一个 DSN 切换 JSON / SQLite / MariaDB / PostgreSQL，服务层只认端口、不认引擎
+    storage = build_platform_storage(
+        s.storage_dsn,
+        root,
+        StoragePaths(
+            model_config_path=model_config_path,
+            capability_config_path=capability_config_path,
+            projects_path=projects_path,
+            devices_path=devices_path,
+            deploy_dir=deploy_dir,
+            test_projects_path=test_projects_path,
+            test_runs_dir=test_runs_dir,
+            memory_config_path=memory_config_path,
+            knowledge_config_path=knowledge_config_path,
         ),
-        model_config,
     )
-    project_config = ProjectService(
-        FileJsonConfigRepository(projects_path or root / "projects.json")
+    model_config = ModelConfigService(storage.model_config, s)
+    capability_config = CapabilityConfigService(
+        storage.capability_config, model_config
     )
-    # 设备台账落 ~/.AiTester/devices.json；在线状态是读侧现探测，不落盘
-    device_config = DeviceService(
-        FileJsonConfigRepository(devices_path or root / "devices.json")
-    )
-    # 部署记录持久化：records.json + logs/<task_id>.log；任务线程本身仍在内存
+    project_config = ProjectService(storage.projects)
+    # 设备台账：在线状态是读侧现探测，不落盘
+    device_config = DeviceService(storage.devices)
+    # 部署记录持久化走存储引擎；任务线程本身仍在内存
     deploy_service = DeployService(
-        device_config, deploy_dir=deploy_dir or root / "deploy"
+        device_config,
+        repo=storage.deploy_records,
+        log_store=storage.deploy_logs,
     )
-    # 自动化测试：项目台账落 ~/.AiTester/test_projects.json；执行记录与日志落 ~/.AiTester/test_runs
-    test_projects = TestProjectService(
-        FileJsonConfigRepository(
-            test_projects_path or root / "test_projects.json"
-        )
-    )
+    test_projects = TestProjectService(storage.test_projects)
     automation_workspace = WorkspaceService(automation_root or root / "automation")
     test_runs = TestRunService(
         test_projects,
         device_config,
         workspace=automation_workspace,
-        run_dir=test_runs_dir or root / "test_runs",
+        repo=storage.test_run_records,
+        log_store=storage.test_run_logs,
     )
-    # 记忆层配置：落 ~/.AiTester/memory_config.json；记忆库本身落 ~/.AiTester/mem
-    memory_config = MemoryConfigService(
-        FileJsonConfigRepository(
-            memory_config_path or root / "memory_config.json"
-        ),
-        model_config,
-        s,
-    )
+    # 记忆层配置走存储引擎；记忆库本身落 ~/.AiTester/mem
+    memory_config = MemoryConfigService(storage.memory_config, model_config, s)
     memory_service = MemoryService(memory_config, s, model_config)
-    # 知识库层配置：落 ~/.AiTester/knowledge_config.json；缺文件时以 .env 为种子且不落盘
-    knowledge_config = KnowledgeConfigService(
-        FileJsonConfigRepository(
-            knowledge_config_path or root / "knowledge_config.json"
-        ),
-        s,
-    )
+    # 知识库层配置：缺文件时以 .env 为种子且不落盘
+    knowledge_config = KnowledgeConfigService(storage.knowledge_config, s)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -182,9 +179,11 @@ def create_app(
         finally:
             memory_service.shutdown()
             checkpoints.close_all()
+            storage.close()
 
     application = FastAPI(title="AiTester backend", lifespan=lifespan)
     application.state.settings = s
+    application.state.storage = storage
     application.state.model_config = model_config
     application.state.capability_config = capability_config
     application.state.project_config = project_config
@@ -208,8 +207,10 @@ def create_app(
     )
     sessions = SessionLocator(project_config)
     application.state.sessions = sessions
-    # 检查点：每项目一个 store.db，跟着项目目录走（项目自包含）
-    checkpoints = ProjectCheckpoints(project_config)
+    # 检查点轴独立装配：CHECKPOINT_DSN 留空 = 每项目 store.db（现行为）
+    checkpoints = ProjectCheckpoints(
+        project_config, backend=build_checkpoint_backend(s.checkpoint_dsn)
+    )
     application.state.checkpoints = checkpoints
     # 在途回合注册表：路由持它（stream_turn 只收 RunControl 形参，服务不认识 run_id）
     application.state.run_registry = RunRegistry()

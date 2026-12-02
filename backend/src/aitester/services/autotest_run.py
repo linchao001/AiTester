@@ -213,7 +213,7 @@ class TestRunService:
         self._cancel_events: dict[str, threading.Event] = {}
         self._stop_requested: set[str] = set()
         self._lock = threading.Lock()
-        self._run_dir = run_dir
+
         # 注入优先（引擎 bundle）；默认保持 run_dir/records.json + logs/
         self._repo = repo
         if self._repo is None and run_dir is not None:

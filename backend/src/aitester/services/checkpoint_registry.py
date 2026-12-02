@@ -4,75 +4,77 @@
 同进程内 pending→resume 与重启后的待批卡恢复都靠它。任务表存「这次 run 是谁、
 什么状态、用户原话、待答队列」，是启动恢复的调度源。
 
-项目库跟着项目目录走：拷走即搬家，删除即清空。
+引擎细节（saver 构造、方言 SQL、连接关闭）全部下沉到
+`aitester.storage.checkpoints` 的 `ProjectStoreBackend` 实现；本模块只依赖端口，
+`CHECKPOINT_DSN` 换后端（如未来 PG）时这里零改动。
 """
 
 from __future__ import annotations
 
 import logging
 import threading
-from pathlib import Path
 
-from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.checkpoint.base import BaseCheckpointSaver
 
-from aitester.project_runtime import project_runtime_root
 from aitester.services.project_config import ProjectService
-from aitester.storage.sqlite import open_store
-from aitester.storage.task_store import TaskStore
+from aitester.storage import (
+    ProjectStoreBackend,
+    TaskStoreProtocol,
+    build_checkpoint_backend,
+)
+from aitester.storage.checkpoints import (  # noqa: F401  兼容 re-export
+    STORE_FILENAME,
+    open_saver,
+    store_path_for,
+)
 
 logger = logging.getLogger(__name__)
 
-STORE_FILENAME = "store.db"
-
-
-def store_path_for(project_dir: str | Path) -> Path:
-    """`{project.dir}/.AiTester/store.db`：检查点与任务表同库，跟着项目目录走。"""
-    return project_runtime_root(project_dir) / STORE_FILENAME
-
-
-def open_saver(db_path: str | Path) -> SqliteSaver:
-    """官方 SQLite saver + 跨线程连接。
-
-    `SqliteSaver` 内部用一把锁串行化访问，`check_same_thread=False` 正是它文档
-    推荐的「单连接多线程」用法；而一次 run 的图装配与执行发生在 SSE 泵线程，
-    与 `prepare` 所在线程不同，所以不能退到默认的 `check_same_thread=True`。
-    """
-    return SqliteSaver(open_store(Path(db_path), check_same_thread=False))
+__all__ = [
+    "ProjectCheckpoints",
+    "STORE_FILENAME",
+    "open_saver",
+    "store_path_for",
+]
 
 
 class ProjectCheckpoints:
     """按项目持有 saver 与任务表：同一项目内复用，跨项目各自一个库。"""
 
-    def __init__(self, projects: ProjectService) -> None:
+    def __init__(
+        self, projects: ProjectService, backend: ProjectStoreBackend | None = None
+    ) -> None:
         self._projects = projects
-        self._savers: dict[str, SqliteSaver] = {}
-        self._tasks: dict[str, TaskStore] = {}
+        # 默认后端 = 现行为（每项目 store.db）；生产装配由 main.py 注入
+        # build_checkpoint_backend(s.checkpoint_dsn)，测试可不传零改动。
+        self._backend = backend or build_checkpoint_backend("")
+        self._savers: dict[str, BaseCheckpointSaver] = {}
+        self._tasks: dict[str, TaskStoreProtocol] = {}
         self._lock = threading.Lock()
 
-    def _path(self, project_id: str) -> Path:
-        return store_path_for(self._projects.get(project_id)["dir"])
-
-    def saver_for(self, project_id: str) -> SqliteSaver:
+    def saver_for(self, project_id: str) -> BaseCheckpointSaver:
         """该项目的检查点 saver：同一项目内复用，跨项目各自一个库。
 
         saver 必须跨请求活着（pending→resume 是两个请求，重启恢复也要读同一个库），
-        所以不能 per-build 新建；官方实现自带锁，多个 SSE 泵线程共用一个连接是它的支持用法。
+        所以不能 per-build 新建；线程安全由后端实现负责（SQLite saver 自带锁）。
         """
         with self._lock:
             saver = self._savers.get(project_id)
             if saver is not None:
                 return saver
-            saver = open_saver(self._path(project_id))
+            saver = self._backend.open_saver(
+                project_id, self._projects.get(project_id)["dir"])
             self._savers[project_id] = saver
             return saver
 
-    def tasks_for(self, project_id: str) -> TaskStore:
-        """该项目的任务表：每次操作自开连接，实例只缓存路径。"""
+    def tasks_for(self, project_id: str) -> TaskStoreProtocol:
+        """该项目的任务表：连接策略由后端实现自管（SQLite 版每次操作自开连接）。"""
         with self._lock:
             task = self._tasks.get(project_id)
             if task is not None:
                 return task
-            task = TaskStore(self._path(project_id))
+            task = self._backend.open_tasks(
+                project_id, self._projects.get(project_id)["dir"])
             self._tasks[project_id] = task
             return task
 
@@ -82,6 +84,7 @@ class ProjectCheckpoints:
         启动恢复靠它区分两种 unfinished：真挂着等批（有中断）与跑到一半被杀（没有）——
         后者没法续，只能标 abandoned。载荷返回出去是为了把待批队列也恢复出来：
         没有队列，`resume_stream` 会判成「无决策可喂」而永远 400。
+        只用 LangGraph 公共 API（setup/get_tuple），留在服务层。
         """
         saver = self.saver_for(project_id)
         saver.setup()
@@ -103,14 +106,15 @@ class ProjectCheckpoints:
 
         终态收尾会删线程，但进程在收尾前被杀、或旧版本留下的线程会残留；
         启动时以任务表的未完成任务为白名单，其余一律清掉。
+        「列出全部线程」是引擎方言（表名/连接方式），走后端端口。
         """
         saver = self.saver_for(project_id)
         saver.setup()
-        with saver.lock:
-            rows = saver.conn.execute(
-                "SELECT DISTINCT thread_id FROM checkpoints"
-                " UNION SELECT DISTINCT thread_id FROM writes").fetchall()
-        stale = [str(row[0]) for row in rows if str(row[0]) not in keep]
+        project_dir = self._projects.get(project_id)["dir"]
+        stale = [
+            t for t in self._backend.list_thread_ids(project_id, project_dir)
+            if t not in keep
+        ]
         for thread_id in stale:
             saver.delete_thread(thread_id)
         return len(stale)
@@ -122,9 +126,5 @@ class ProjectCheckpoints:
             self._savers.clear()
             self._tasks.clear()
         for saver in savers:
-            conn = getattr(saver, "conn", None)
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    logger.warning("关闭检查点连接失败", exc_info=True)
+            self._backend.close_saver(saver)
+        self._backend.close()

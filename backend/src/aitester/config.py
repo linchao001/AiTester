@@ -50,6 +50,19 @@ class Settings(BaseSettings):
     # WeKnora 机器身份：空间级 scoped API Key，供智能体后端调检索/文档接口
     weknora_api_key: SecretStr = SecretStr("")
 
+    # 平台数据存储引擎 DSN（设备/项目/测试/部署/日志/四类配置）：
+    # 留空 = SQLite（默认，~/.AiTester/platform.db；首次启动时自动建表并幂等导入现有 JSON 存量）；
+    # json:// = 旧 JSON 文件模式（~/.AiTester/*.json，兼容回退）；
+    # mariadb://user:password@host:3306/aitester = MariaDB；
+    # postgresql://user:password@host:5432/aitester = PostgreSQL。
+    # 密码含特殊字符时需 URL 编码（例如 @ 写成 %40）
+    storage_dsn: str = ""
+
+    # 智能体存储引擎 DSN（LangGraph 检查点 + 任务表）：
+    # 留空 = 每项目一个 {project.dir}/.AiTester/store.db（SQLite，项目自包含）；
+    # postgresql://user:password@host:5432/aitester = PG 集中库（按 project_id 建 schema 隔离）
+    checkpoint_dsn: str = ""
+
 
 @lru_cache
 def get_settings() -> Settings:
