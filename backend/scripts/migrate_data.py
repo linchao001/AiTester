@@ -1,4 +1,4 @@
-"""平台数据迁移：JSON 存量 / SQLite 平台库 → 指定数据库（SQLite/MariaDB/PostgreSQL）。
+"""平台数据迁移：JSON 存量 / SQLite 平台库 → SQLite 默认库或其他数据库。
 
 覆盖平台数据轴的全部槽位：设备、项目、模型/能力/记忆/知识库配置、部署记录与日志、
 自动化测试项目、执行记录与日志。智能体检查点与任务表不在本脚本范围（它们按项目
@@ -6,18 +6,23 @@
 
 用法（在 ``backend`` 目录执行）：
 
-    # 默认源：存在 ~/.AiTester/platform.db 时读它，否则读 ~/.AiTester 下的 JSON
+    # 默认：~/.AiTester 下的 JSON 存量 → 默认 SQLite 平台库（~/.AiTester/platform.db）
+    uv run python scripts/migrate_data.py
+
+    # 迁移到外部数据库
     uv run python scripts/migrate_data.py --to "postgresql://user:pass@127.0.0.1:5432/aitester"
+    uv run python scripts/migrate_data.py --to "mariadb://..."
 
     # 显式指定源（SQLite 文件或 JSON 目录）
-    uv run python scripts/migrate_data.py --to "mariadb://..." --from "sqlite:///D:/data/platform.db"
-    uv run python scripts/migrate_data.py --to "mariadb://..." --from "json:///D:/backup"
+    uv run python scripts/migrate_data.py --from "sqlite:///D:/data/platform.db"
+    uv run python scripts/migrate_data.py --from "json:///D:/backup"
 
-    # 目标行已有数据时默认跳过；--overwrite 整行覆盖（日志按键覆盖）
-    uv run python scripts/migrate_data.py --to "postgresql://..." --overwrite
+    # 目标已有数据时默认跳过；--overwrite 整行覆盖（日志按键覆盖）
+    uv run python scripts/migrate_data.py --overwrite
 
-``--to`` 省略时读取 ``.env`` 的 ``STORAGE_DSN``。目标数据库须已存在（可用
-``scripts/init_db.py`` 创建），表结构由应用启动时自动创建。
+``--to`` 省略时优先读 ``.env`` 的 ``STORAGE_DSN``，仍未配置则写入默认 SQLite
+平台库（后端启动时也会自动导入一次 JSON 存量，本脚本适合先迁移再启动、或需要
+进度与覆盖控制时使用）。外部数据库须已存在（可用 ``scripts/init_db.py`` 创建）。
 """
 
 from __future__ import annotations
@@ -98,18 +103,24 @@ def _strip_windows_slash(raw: str) -> Path:
     return Path(raw)
 
 
+def _has_json_data(root: Path) -> bool:
+    return (
+        any((root / rel).exists() for rel in _JSON_CONFIGS.values())
+        or (root / "deploy" / "logs").is_dir()
+        or (root / "test_runs" / "logs").is_dir()
+    )
+
+
 def _resolve_source(spec: str | None) -> tuple[str, Path]:
-    """返回 (``sqlite`` | ``json``, 路径)。省略时自动探测默认家目录。"""
+    """返回 (``sqlite`` | ``json``, 路径)。省略时优先 JSON 存量，其次默认平台库。"""
     root = app_data_dir()
     if not spec:
+        if _has_json_data(root):
+            return "json", root
         db = root / "platform.db"
         if db.is_file():
             return "sqlite", db
-        has_json = any((root / rel).exists() for rel in _JSON_CONFIGS.values())
-        if has_json or (root / "deploy" / "logs").is_dir() \
-                or (root / "test_runs" / "logs").is_dir():
-            return "json", root
-        raise DataMigrationError(f"未找到可迁移的数据：{db} 与 {root} 下的 JSON 都不存在")
+        raise DataMigrationError(f"未找到可迁移的数据：{root} 下没有 JSON，也没有 {db}")
 
     if spec.startswith("sqlite://"):
         path = _strip_windows_slash(spec[len("sqlite://"):])
@@ -232,51 +243,54 @@ def _copy(
     return results
 
 
-def _check_target(to_dsn: str, kind: str, source_path: Path) -> None:
-    scheme = to_dsn.split(":", 1)[0].strip().lower()
-    if scheme != "sqlite":
-        return
-    raw = to_dsn[len("sqlite://"):].strip() if to_dsn.startswith("sqlite://") else ""
-    if not raw:
-        raise DataMigrationError(
-            "SQLite 目标必须写明文件路径，例如 sqlite:///D:/data/platform.db"
-        )
-    target_path = _db_path(to_dsn, Path.cwd())
-    if kind == "sqlite" and target_path.resolve() == source_path.resolve():
-        raise DataMigrationError("源库与目标库是同一个文件，未执行迁移")
+def _default_sqlite_dsn() -> str:
+    return f"sqlite://{(app_data_dir() / 'platform.db').as_posix()}"
+
+
+def _resolve_target(spec: str | None) -> str:
+    """省略 ``--to`` 时读 ``.env`` 的 ``STORAGE_DSN``，都没有则落到默认 SQLite 平台库。"""
+    dsn = (spec or get_settings().storage_dsn).strip()
+    if not dsn or dsn.lower().rstrip("/") in ("sqlite", "sqlite:"):
+        return _default_sqlite_dsn()
+    return dsn
+
+
+def _sqlite_path(dsn: str) -> Path | None:
+    if not dsn.lower().startswith("sqlite:"):
+        return None
+    return _db_path(dsn, Path.cwd())
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="把平台数据（设备/项目/配置/部署/自动化测试）迁移到指定数据库"
+        description="把平台数据（设备/项目/配置/部署/自动化测试）迁移到数据库"
     )
     parser.add_argument(
         "--to",
-        help="目标 DSN（省略时读 .env 的 STORAGE_DSN）；如 postgresql://... / mariadb://...",
+        help="目标 DSN（省略时读 .env 的 STORAGE_DSN，仍未配置则默认 SQLite 平台库）",
     )
     parser.add_argument(
         "--from",
         dest="source",
-        help="源：SQLite 文件路径或 sqlite:///path、JSON 目录或 json://path（省略时自动探测）",
+        help="源：SQLite 文件路径或 sqlite:///path、JSON 目录或 json://path"
+             "（省略时默认读 ~/.AiTester 下的 JSON 存量）",
     )
     parser.add_argument(
         "--overwrite", action="store_true", help="目标已有数据时覆盖（默认只填空，不覆盖）"
     )
     args = parser.parse_args(argv)
 
-    to_dsn = (args.to or get_settings().storage_dsn).strip()
-    if not to_dsn:
-        print(
-            "未指定目标数据库。默认 SQLite 本身就是数据库，无需迁移；\n"
-            "迁移到外部库请传 --to，或在 .env 设置 STORAGE_DSN，例如：\n"
-            '  uv run python scripts/migrate_data.py --to "postgresql://..."',
-            file=sys.stderr,
-        )
-        return 2
-
     try:
+        to_dsn = _resolve_target(args.to)
         kind, source_path = _resolve_source(args.source)
-        _check_target(to_dsn, kind, source_path)
+        target_path = _sqlite_path(to_dsn)
+        if (
+            kind == "sqlite"
+            and target_path is not None
+            and target_path.resolve() == source_path.resolve()
+        ):
+            print(f"源与目标是同一个 SQLite 库：{source_path}，数据已就位，无需迁移。")
+            return 0
         source = (
             _read_sqlite_source(source_path) if kind == "sqlite"
             else _read_json_source(source_path)

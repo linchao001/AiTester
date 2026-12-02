@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import sys
+import types
 from pathlib import Path
 
 from aitester.storage import StoragePaths, build_platform_storage
@@ -104,7 +105,36 @@ def test_migrate_json_source_to_sqlite(tmp_path: Path):
         storage.close()
 
 
-def test_same_source_and_target_is_rejected(tmp_path: Path):
+def test_default_run_migrates_json_to_default_sqlite(tmp_path: Path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "devices.json").write_text(
+        json.dumps({"version": 1, "devices": [{"id": "d1", "name": "旧设备"}]},
+                   ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(migrate_script, "app_data_dir", lambda: home)
+    monkeypatch.setattr(
+        migrate_script, "get_settings", lambda: types.SimpleNamespace(storage_dsn="")
+    )
+
+    # 不传任何参数：JSON 存量 → ~/.AiTester/platform.db
+    assert migrate_script.main([]) == 0
+    db = home / "platform.db"
+    assert db.is_file()
+    storage = build_platform_storage(_dsn(db), tmp_path / "root", StoragePaths())
+    try:
+        assert storage.devices.load()["devices"][0]["name"] == "旧设备"
+    finally:
+        storage.close()
+
+    # 再跑一次：目标已有数据 → 跳过，不覆盖
+    assert migrate_script.main([]) == 0
+
+    # JSON 已清理后：源落到默认库，与目标同库 → 提示无需迁移
+    (home / "devices.json").unlink()
+    assert migrate_script.main([]) == 0
+
+
+def test_same_source_and_target_is_noop(tmp_path: Path):
     db = tmp_path / "platform.db"
     _seed_sqlite(db, tmp_path / "root")
-    assert migrate_script.main(["--to", _dsn(db), "--from", _dsn(db)]) == 1
+    assert migrate_script.main(["--to", _dsn(db), "--from", _dsn(db)]) == 0
