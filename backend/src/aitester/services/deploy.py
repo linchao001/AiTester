@@ -36,7 +36,12 @@ from aitester.services.device_config import (
 from aitester.services.device_probe import host_of
 from aitester.services.log_buffer import LogBuffer
 from aitester.services.model_config import ConfigNotFoundError
-from aitester.storage import FileJsonConfigRepository
+from aitester.storage import (
+    ConfigRepository,
+    FileJsonConfigRepository,
+    FileLogStore,
+    LogStore,
+)
 
 DEFAULT_REMOTE_DIR = "/data2/zhb"
 DEFAULT_PKGS_HOST = "10.168.112.5"
@@ -124,6 +129,8 @@ class DeployService:
         remote_dir: str = DEFAULT_REMOTE_DIR,
         pkgs_host: str = DEFAULT_PKGS_HOST,
         pkgs_domain: str = DEFAULT_PKGS_DOMAIN,
+        repo: ConfigRepository | None = None,
+        log_store: LogStore | None = None,
     ) -> None:
         self._devices = devices
         self._executor = executor or self._execute
@@ -134,12 +141,14 @@ class DeployService:
         self._lock = threading.Lock()
         # 部署记录持久化：records.json 存摘要，logs/<task_id>.log 存完整日志
         self._deploy_dir = deploy_dir
-        self._repo = (
-            FileJsonConfigRepository(deploy_dir / "records.json")
-            if deploy_dir is not None
-            else None
+        # 注入优先（引擎 bundle）；默认保持 deploy_dir/records.json + logs/
+        self._repo = repo
+        if self._repo is None and deploy_dir is not None:
+            self._repo = FileJsonConfigRepository(deploy_dir / "records.json")
+        self._logs: LogStore = (
+            log_store if log_store is not None
+            else FileLogStore(deploy_dir / "logs" if deploy_dir is not None else None)
         )
-        self._log_dir = deploy_dir / "logs" if deploy_dir is not None else None
         self._records: list[dict[str, Any]] = self._load_records()
 
     def _load_records(self) -> list[dict[str, Any]]:
@@ -197,11 +206,7 @@ class DeployService:
             if task is not None:
                 # 运行期读内存分块，不再每次轮询整份 read_text 落盘日志
                 return snapshot, task.log_from(offset), len(task._log)
-            text = ""
-            if self._log_dir is not None:
-                path = self._log_dir / f"{task_id}.log"
-                if path.exists():
-                    text = path.read_text(encoding="utf-8", errors="replace")
+            text = self._logs.read(task_id)
             return snapshot, text[max(0, offset):], len(text)
 
     def start(self, device_ids: list[str], package_url: str) -> list[DeployTask]:
@@ -270,11 +275,7 @@ class DeployService:
         clean = text.replace("\r\n", "\n").replace("\r", "\n")
         with self._lock:
             task.append_log(clean)
-            if self._log_dir is not None:
-                self._log_dir.mkdir(parents=True, exist_ok=True)
-                path = self._log_dir / f"{task.task_id}.log"
-                with path.open("a", encoding="utf-8") as fh:
-                    fh.write(clean)
+            self._logs.append(task.task_id, clean)
 
     def _execute(self, task: DeployTask, device: dict[str, Any]) -> None:
         kind = device["kind"]

@@ -35,7 +35,12 @@ from aitester.services.junit_report import parse_junit
 from aitester.services.log_buffer import LogBuffer
 from aitester.services.model_config import ConfigNotFoundError
 from aitester.services.process_stream import build_venv_env, run_stream
-from aitester.storage import FileJsonConfigRepository
+from aitester.storage import (
+    ConfigRepository,
+    FileJsonConfigRepository,
+    FileLogStore,
+    LogStore,
+)
 
 RUN_MODES = ("direct", "custom")
 RUN_STATUSES = ("pending", "running", "finished", "terminated")
@@ -191,6 +196,8 @@ class TestRunService:
             [TestRun, dict[str, Any], dict[str, Any] | None, threading.Event], None
         ] | None = None,
         run_dir: Path | None = None,
+        repo: ConfigRepository | None = None,
+        log_store: LogStore | None = None,
         timeout: float | None = None,
     ) -> None:
         self._projects = projects
@@ -207,12 +214,14 @@ class TestRunService:
         self._stop_requested: set[str] = set()
         self._lock = threading.Lock()
         self._run_dir = run_dir
-        self._repo = (
-            FileJsonConfigRepository(run_dir / "records.json")
-            if run_dir is not None
-            else None
+        # 注入优先（引擎 bundle）；默认保持 run_dir/records.json + logs/
+        self._repo = repo
+        if self._repo is None and run_dir is not None:
+            self._repo = FileJsonConfigRepository(run_dir / "records.json")
+        self._logs: LogStore = (
+            log_store if log_store is not None
+            else FileLogStore(run_dir / "logs" if run_dir is not None else None)
         )
-        self._log_dir = run_dir / "logs" if run_dir is not None else None
         self._records: list[dict[str, Any]] = self._load_records()
 
     def _load_records(self) -> list[dict[str, Any]]:
@@ -459,12 +468,8 @@ class TestRunService:
                 # 运行期一律读内存分块：老实现每次轮询都整份 read_text 落盘日志，
                 # 日志涨到几 MB 后每秒一次的全文读会把这个端点拖成瓶颈。
                 return snapshot, run.log_from(offset), len(run._log)
-            text = ""
-            if self._log_dir is not None:
-                path = self._log_dir / f"{run_id}.log"
-                if path.exists():
-                    # 进程重启后记录只剩磁盘日志：只读一次，按字符偏移切片
-                    text = path.read_text(encoding="utf-8", errors="replace")
+            # 进程重启后记录只剩持久化日志：只读一次，按字符偏移切片
+            text = self._logs.read(run_id)
             return snapshot, text[max(0, offset):], len(text)
 
     def get_record(self, run_id: str) -> dict[str, Any]:
@@ -514,10 +519,8 @@ class TestRunService:
         return len(deleted_ids), skipped
 
     def _delete_log(self, run_id: str) -> None:
-        if self._log_dir is None:
-            return
         try:
-            (self._log_dir / f"{run_id}.log").unlink(missing_ok=True)
+            self._logs.delete(run_id)
         except OSError:
             pass
 
@@ -567,11 +570,7 @@ class TestRunService:
         clean = text.replace("\r\n", "\n").replace("\r", "\n")
         with self._lock:
             run.append_log(clean)
-            if self._log_dir is not None:
-                self._log_dir.mkdir(parents=True, exist_ok=True)
-                path = self._log_dir / f"{run.run_id}.log"
-                with path.open("a", encoding="utf-8") as fh:
-                    fh.write(clean)
+            self._logs.append(run.run_id, clean)
 
     def _execute(
         self, run: TestRun, project: dict[str, Any], cancel_event: threading.Event

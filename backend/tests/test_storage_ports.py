@@ -1,7 +1,7 @@
 """端口层：协议是结构化的（Protocol），测试用「现有实现满足协议」来钉住契约。"""
 from pathlib import Path
 
-from aitester.storage import FileJsonConfigRepository, JsonConfigRepository
+from aitester.storage import FileJsonConfigRepository, FileLogStore, JsonConfigRepository
 from aitester.storage.ports import ConfigRepository, LogStore, TaskStoreProtocol
 
 
@@ -44,3 +44,21 @@ def test_log_store_protocol_shape():
 def test_task_store_protocol_shape():
     tasks: TaskStoreProtocol = _TaskStoreStub()
     assert tasks.unfinished("p") == []
+
+def test_file_log_store_round_trip(tmp_path: Path):
+    store = FileLogStore(tmp_path / "logs")
+    assert store.read("tr_x") == ""            # 不存在的 key → 空串
+    store.append("tr_x", "first\n")
+    store.append("tr_x", "second\n")
+    assert store.read("tr_x") == "first\nsecond\n"
+    assert (tmp_path / "logs" / "tr_x.log").read_text(encoding="utf-8") == "first\nsecond\n"
+    store.delete("tr_x")
+    store.delete("tr_x")                        # 重复删不抛
+    assert store.read("tr_x") == ""
+
+
+def test_file_log_store_none_root_is_noop():
+    store = FileLogStore(None)
+    store.append("k", "text")                   # 不落盘不抛
+    assert store.read("k") == ""
+    store.delete("k")
