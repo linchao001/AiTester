@@ -2,14 +2,12 @@ import { useCallback, useEffect, useState } from "react";
 import { Navigate, NavLink, Route, Routes, useNavigate } from "react-router-dom";
 import { getHealth, type HealthResponse } from "./api/client";
 import ChatPage from "./pages/ChatPage";
-import DeployPage from "./pages/DeployPage";
 import KbPage from "./pages/KbPage";
 import ProjectsPage from "./pages/ProjectsPage";
 import SettingsPage from "./pages/SettingsPage";
 import "./App.css";
 
 const tabs = [
-  { to: "/deploy", label: "🧰 测试工作台" },
   { to: "/chat", label: "💬 聊天" },
   { to: "/kb", label: "📚 知识库" },
   { to: "/projects", label: "🗂 项目管理" },
@@ -78,7 +76,7 @@ export default function App() {
         />
         <Route path="/kb" element={<KbPage />} />
         <Route path="/projects" element={<ProjectsPage />} />
-        <Route path="/deploy" element={<DeployPage />} />
+        <Route path="/deploy" element={<Navigate to="/chat" replace />} />
         <Route path="/settings" element={<SettingsPage onChanged={refreshHealth} />} />
       </Routes>
     </div>
